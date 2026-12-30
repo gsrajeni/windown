@@ -18,11 +18,25 @@ fn main() {
             println!("{}", cli::version_text());
         }
         CliAction::ExportHtml { input, output } => {
-            println!(
-                "Exporting HTML from {} to {}...",
-                input.display(),
-                output.display()
+            let paths = AppPaths::resolve();
+            let _ = paths.ensure_provisioned();
+            let (prefs, _) = Preferences::load_or_init(&paths);
+            let md = std::fs::read_to_string(&input).unwrap_or_else(|e| {
+                eprintln!("error reading {}: {e}", input.display());
+                std::process::exit(1);
+            });
+            let stem = input.file_stem().and_then(|s| s.to_str());
+            let html = windown::markdown::render_standalone_html(
+                &md,
+                stem,
+                &prefs,
+                &paths,
+                windown::markdown::HtmlExportOptions::default(),
             );
+            std::fs::write(&output, html).unwrap_or_else(|e| {
+                eprintln!("error writing {}: {e}", output.display());
+                std::process::exit(1);
+            });
         }
         CliAction::ExportPdf { input, output } => {
             println!(
