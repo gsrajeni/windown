@@ -1,0 +1,36 @@
+[package]
+name = "windown"
+version = "0.8.0"
+edition = "2024"
+description = "A fast, lightweight, 100% pure-Rust cross-platform Markdown editor ported from MacDown for Windows, Linux, and macOS."
+license = "MIT"
+authors = ["Gourango Sutradhar <gsrajeni@gmail.com>"]
+repository = "https://github.com/gsrajeni/windown"
+keywords = ["markdown", "editor", "macdown", "cross-platform", "egui"]
+categories = ["text-editors", "gui", "command-line-utilities"]
+
+[[bin]]
+name = "windown"
+path = "src/main.rs"
+
+[dependencies]
+arboard = "3.4"
+dirs = "6.0"
+eframe = { version = "0.31", default-features = true }
+egui = "0.31"
+egui_extras = { version = "0.31", features = ["all_loaders"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+open = "5.3"
+printpdf = "0.7"
+pulldown-cmark = "0.13"
+regex = "1.11"
+rfd = "0.15"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+syntect = { version = "5.2", default-features = false, features = ["default-fancy"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
