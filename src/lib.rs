@@ -1,10 +1,13 @@
+pub mod app;
 pub mod assets;
 pub mod cli;
+pub mod dialogs;
 pub mod diagrams;
 pub mod document;
 pub mod editor;
 pub mod markdown;
 pub mod pdf;
+pub mod plugins;
 pub mod preferences;
 pub mod preview;
 pub mod syntax;

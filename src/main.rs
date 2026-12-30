@@ -1,3 +1,4 @@
+use windown::app::{WinDownApp, build_app_icon_data};
 use windown::cli::{self, CliAction};
 use windown::preferences::{AppPaths, Preferences};
 
@@ -52,17 +53,37 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        CliAction::LaunchApp { targets, .. } => {
+        CliAction::LaunchApp {
+            targets,
+            piped_stdin,
+        } => {
             let paths = AppPaths::resolve();
             let _ = paths.ensure_provisioned();
             let (prefs, _) = Preferences::load_or_init(&paths);
-            println!(
-                "{} ready (style: {}, theme: {}, targets: {})",
-                cli::version_text(),
-                prefs.html_style_name,
-                prefs.editor_style_name,
-                targets.len()
-            );
+
+            let viewport = egui::ViewportBuilder::default()
+                .with_title("WinDown")
+                .with_inner_size([
+                    prefs.window_width.clamp(720.0, 3840.0),
+                    prefs.window_height.clamp(480.0, 2160.0),
+                ])
+                .with_min_inner_size([640.0, 420.0])
+                .with_drag_and_drop(true)
+                .with_icon(build_app_icon_data());
+
+            let native_options = eframe::NativeOptions {
+                viewport,
+                ..Default::default()
+            };
+
+            if let Err(err) = eframe::run_native(
+                "WinDown",
+                native_options,
+                Box::new(move |cc| Ok(Box::new(WinDownApp::new(cc, targets, piped_stdin)))),
+            ) {
+                eprintln!("WinDown failed to start GUI: {err}");
+                std::process::exit(1);
+            }
         }
     }
 }
