@@ -1,8 +1,11 @@
 pub mod assets;
 pub mod cli;
+pub mod diagrams;
 pub mod document;
 pub mod editor;
 pub mod markdown;
+pub mod pdf;
 pub mod preferences;
+pub mod preview;
 pub mod syntax;
 pub mod theme;

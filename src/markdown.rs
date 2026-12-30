@@ -1956,9 +1956,9 @@ fn render_block_to_html(
                 DiagramKind::Mermaid => "mermaid",
                 DiagramKind::Graphviz => "graphviz",
             };
+            let svg = crate::diagrams::render_diagram_to_svg(*kind, source, prefer_dark);
             out.push_str(&format!(
-                "<div class=\"windown-diagram\" data-diagram=\"{cls}\"><pre class=\"language-{cls}\"><code>{}</code></pre></div>\n",
-                escape_html(source)
+                "<div class=\"windown-diagram\" data-diagram=\"{cls}\">{svg}</div>\n"
             ));
         }
         PreviewBlock::MathBlock(expr) => {

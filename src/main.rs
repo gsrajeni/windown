@@ -39,11 +39,18 @@ fn main() {
             });
         }
         CliAction::ExportPdf { input, output } => {
-            println!(
-                "Exporting PDF from {} to {}...",
-                input.display(),
-                output.display()
-            );
+            let paths = AppPaths::resolve();
+            let _ = paths.ensure_provisioned();
+            let (prefs, _) = Preferences::load_or_init(&paths);
+            let md = std::fs::read_to_string(&input).unwrap_or_else(|e| {
+                eprintln!("error reading {}: {e}", input.display());
+                std::process::exit(1);
+            });
+            let stem = input.file_stem().and_then(|s| s.to_str());
+            if let Err(err) = windown::pdf::export_markdown_to_pdf(&md, stem, &prefs, &output) {
+                eprintln!("error exporting PDF: {err}");
+                std::process::exit(1);
+            }
         }
         CliAction::LaunchApp { targets, .. } => {
             let paths = AppPaths::resolve();
