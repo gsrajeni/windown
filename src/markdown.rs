@@ -217,7 +217,7 @@ const SENTINEL_MATH_INLINE_PREFIX: &str = "\u{E001}MI:";
 const SENTINEL_END: &str = "\u{E002}";
 
 static AUTOLINK_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?P<pre>^|[\s(\[{])(?P<url>https?://[^\s<>)\]]+|www\.[^\s<>)\]]+)")
+    Regex::new(r"(?P<url>https?://[^\s<>)\]]+|www\.[^\s<>)\]]+)")
         .expect("autolink regex")
 });
 static INTRA_STAR_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -852,23 +852,64 @@ fn transform_plain_inline_segment(
             .into_owned();
     }
 
-    // 7. Bare URL autolink (`http://...`, `https://...`, `www....`) when enabled
+    // 7. Bare URL autolink (`http://...`, `https://...`, `www....`) when enabled,
+    // carefully skipping URLs already inside `[label](url)` or `<url>`.
     if prefs.extension_autolink {
-        s = AUTOLINK_RE
-            .replace_all(&s, |caps: &regex::Captures<'_>| {
-                let pre = &caps["pre"];
-                let url = &caps["url"];
-                let href = if url.starts_with("www.") {
-                    format!("https://{url}")
-                } else {
-                    url.to_string()
-                };
-                format!("{pre}[{url}]({href})")
-            })
-            .into_owned();
+        s = autolink_bare_urls(&s);
     }
 
     s
+}
+
+fn autolink_bare_urls(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    let mut last_end = 0usize;
+
+    for m in AUTOLINK_RE.find_iter(input) {
+        let start = m.start();
+        let mut end = m.end();
+
+        // Check preceding context: skip if inside `](url)` or `<url>` or attached to word char
+        let before = &input[..start];
+        let prev_char = before.chars().next_back();
+        let is_inside_markdown_link = before.ends_with("](")
+            || before.ends_with("]: ")
+            || before.ends_with("]:\t")
+            || prev_char == Some('<')
+            || prev_char == Some('"')
+            || prev_char == Some('\'')
+            || prev_char.is_some_and(|c| c.is_alphanumeric() || c == '/' || c == '=');
+
+        if is_inside_markdown_link {
+            continue;
+        }
+
+        // Trim trailing sentence punctuation (`.`, `,`, `;`, `:`, `!`, `?`) from bare URLs
+        while end > start {
+            let last_ch = input[start..end].chars().next_back().unwrap();
+            if matches!(last_ch, '.' | ',' | ';' | ':' | '!' | '?') {
+                end -= last_ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if end <= start {
+            continue;
+        }
+
+        out.push_str(&input[last_end..start]);
+        let url = &input[start..end];
+        let href = if url.starts_with("www.") {
+            format!("https://{url}")
+        } else {
+            url.to_string()
+        };
+        out.push_str(&format!("[{url}]({href})"));
+        last_end = end;
+    }
+
+    out.push_str(&input[last_end..]);
+    out
 }
 
 fn extract_delimited_math(
@@ -2322,6 +2363,15 @@ print('hello')
         assert!(doc.body_html.contains("<del>struck</del>"));
         assert!(doc.body_html.contains("<q>quoted</q>"));
         assert!(doc.body_html.contains("href=\"https://macdown.uranusjr.com\""));
+
+        // Regression test: explicit `[label](https://...)` must NOT be double-wrapped by autolink
+        let link_doc = parse_markdown(
+            "Visit [MacDown](https://macdown.uranusjr.com) or https://example.com.",
+            &prefs,
+        );
+        assert!(link_doc.body_html.contains("<a href=\"https://macdown.uranusjr.com\">MacDown</a>"));
+        assert!(!link_doc.body_html.contains("([https://"));
+        assert!(link_doc.body_html.contains("<a href=\"https://example.com\">https://example.com</a>."));
         assert!(doc.body_html.contains("class=\"task-list-item\""));
         assert!(doc.body_html.contains("data-information=\"example.py\""));
         assert!(doc.body_html.contains("language-python"));

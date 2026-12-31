@@ -65,6 +65,8 @@ pub struct WinDownApp {
     pub external_plugins: Vec<ExternalPlugin>,
     preview_states: std::collections::HashMap<u64, PreviewViewState>,
     pending_cursor_override: Option<(usize, usize)>,
+    hovered_link_url: Option<String>,
+    last_saved_window_size: (u32, u32),
     status_toast: Option<(String, Instant)>,
 }
 
@@ -111,6 +113,8 @@ impl WinDownApp {
             external_plugins,
             preview_states: std::collections::HashMap::new(),
             pending_cursor_override: None,
+            hovered_link_url: None,
+            last_saved_window_size: (prefs.window_width as u32, prefs.window_height as u32),
             status_toast: None,
             tabs: Vec::new(),
             active_tab: 0,
@@ -608,6 +612,27 @@ impl WinDownApp {
                 self.open_bundled_guide("WinDown Help.md", HELP_MARKDOWN);
             }
 
+            // Preview Zoom shortcuts (`Ctrl+=` / `Ctrl+-` / `Ctrl+Shift+0`)
+            if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Equals))
+                || i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Plus))
+            {
+                if let Some(tab) = self.tabs.get(self.active_tab) {
+                    let st = self.preview_states.entry(tab.id).or_default();
+                    st.zoom_override =
+                        Some((st.zoom_override.unwrap_or(1.0) * 1.12).clamp(0.5, 3.0));
+                }
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Minus)) {
+                if let Some(tab) = self.tabs.get(self.active_tab) {
+                    let st = self.preview_states.entry(tab.id).or_default();
+                    st.zoom_override =
+                        Some((st.zoom_override.unwrap_or(1.0) / 1.12).clamp(0.5, 3.0));
+                }
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd_shift, Key::Num0))
+                && let Some(tab) = self.tabs.get(self.active_tab)
+            {
+                self.preview_states.entry(tab.id).or_default().zoom_override = None;
+            }
+
             // Undo / Redo shortcuts
             if i.consume_shortcut(&KeyboardShortcut::new(cmd_shift, Key::Z))
                 || i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Y))
@@ -813,6 +838,65 @@ impl WinDownApp {
                     ui.close_menu();
                 }
                 ui.separator();
+                let has_sel = self
+                    .tabs
+                    .get(self.active_tab)
+                    .is_some_and(|t| t.selection.0 < t.selection.1);
+                if ui
+                    .add_enabled(
+                        has_sel,
+                        egui::Button::new("Cut").shortcut_text(format!("{mod_lbl}X")),
+                    )
+                    .clicked()
+                {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        let (s, e) = tab.selection;
+                        if s < e {
+                            let bs = char_to_byte_idx(&tab.markdown, s);
+                            let be = char_to_byte_idx(&tab.markdown, e);
+                            let _ = write_clipboard_text(&tab.markdown[bs..be]);
+                            tab.push_undo_snapshot();
+                            tab.markdown.replace_range(bs..be, "");
+                            tab.selection = (s, s);
+                            tab.on_content_mutated(&self.prefs);
+                            self.pending_cursor_override = Some((s, s));
+                        }
+                    }
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(
+                        has_sel,
+                        egui::Button::new("Copy").shortcut_text(format!("{mod_lbl}C")),
+                    )
+                    .clicked()
+                {
+                    if let Some(tab) = self.tabs.get(self.active_tab) {
+                        let (s, e) = tab.selection;
+                        if s < e {
+                            let bs = char_to_byte_idx(&tab.markdown, s);
+                            let be = char_to_byte_idx(&tab.markdown, e);
+                            let _ = write_clipboard_text(&tab.markdown[bs..be]);
+                        }
+                    }
+                    ui.close_menu();
+                }
+                if menu_item(ui, "Paste", &format!("{mod_lbl}V")) {
+                    if let Some(clip) = read_clipboard_text()
+                        && let Some(tab) = self.tabs.get_mut(self.active_tab)
+                    {
+                        let (s, e) = tab.selection;
+                        let bs = char_to_byte_idx(&tab.markdown, s);
+                        let be = char_to_byte_idx(&tab.markdown, e);
+                        tab.push_undo_snapshot();
+                        tab.markdown.replace_range(bs..be, &clip);
+                        let new_pos = s + clip.chars().count();
+                        tab.selection = (new_pos, new_pos);
+                        tab.on_content_mutated(&self.prefs);
+                        self.pending_cursor_override = Some((new_pos, new_pos));
+                    }
+                    ui.close_menu();
+                }
                 if menu_item(ui, "Select All", &format!("{mod_lbl}A")) {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let total = tab.markdown.chars().count();
@@ -847,6 +931,18 @@ impl WinDownApp {
                         {
                             tab.selection = sel;
                             self.pending_cursor_override = Some(sel);
+                        }
+                        ui.close_menu();
+                    }
+                    if menu_item(ui, "Use Selection for Find", &format!("{mod_lbl}E")) {
+                        if let Some(tab) = self.tabs.get(self.active_tab) {
+                            let (s, e) = tab.selection;
+                            if s < e {
+                                let bs = char_to_byte_idx(&tab.markdown, s);
+                                let be = char_to_byte_idx(&tab.markdown, e);
+                                self.find_state.query = tab.markdown[bs..be].to_string();
+                                self.find_state.open_find();
+                            }
                         }
                         ui.close_menu();
                     }
@@ -1761,10 +1857,8 @@ impl WinDownApp {
                         .show(ui);
 
                     if edit_out.response.changed() && tab.markdown != before_snapshot {
-                        // Record undo snapshot on normal typing transitions
-                        let prev_swap = std::mem::replace(&mut tab.markdown, before_snapshot);
-                        tab.push_undo_snapshot();
-                        tab.markdown = prev_swap;
+                        let updated = tab.markdown.clone();
+                        tab.push_typing_undo_snapshot(&before_snapshot, &updated);
                         tab.mark_text_changed();
                     }
 
@@ -1818,8 +1912,10 @@ impl WinDownApp {
                 }
             }
 
-            // Toast notification if recent (< 5s)
-            if let Some((msg, ts)) = &self.status_toast {
+            // Hovered link destination URL or Toast notification
+            if let Some(url) = &self.hovered_link_url {
+                ui.small(RichText::new(url).color(Color32::from_rgb(0x64, 0x74, 0x8b)));
+            } else if let Some((msg, ts)) = &self.status_toast {
                 if ts.elapsed() < Duration::from_secs(5) {
                     ui.small(RichText::new(msg).color(Color32::from_rgb(0x25, 0x63, 0xeb)));
                 } else {
@@ -1998,6 +2094,24 @@ impl eframe::App for WinDownApp {
                 self.pending_close_confirm = Some(PendingCloseAction::QuitApp);
             }
         }
+
+        // Persist resized window dimensions cleanly when changed
+        if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
+            let w_u = inner.width().round() as u32;
+            let h_u = inner.height().round() as u32;
+            if w_u >= 640
+                && h_u >= 420
+                && (w_u.abs_diff(self.last_saved_window_size.0) > 4
+                    || h_u.abs_diff(self.last_saved_window_size.1) > 4)
+                && !ctx.input(|i| i.pointer.any_down())
+            {
+                self.last_saved_window_size = (w_u, h_u);
+                self.prefs.window_width = w_u as f32;
+                self.prefs.window_height = h_u as f32;
+                let _ = self.prefs.save(&self.paths);
+            }
+        }
+        self.hovered_link_url = None;
 
         // Handle OS drag-and-drop file opening
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -2261,6 +2375,9 @@ impl WinDownApp {
                 }
                 PreviewEvent::OpenLink(url) => {
                     link_to_open = Some(url);
+                }
+                PreviewEvent::HoverLink(url) => {
+                    self.hovered_link_url = Some(url);
                 }
                 PreviewEvent::JumpToAnchor(anchor) => {
                     tab.scroll_to_anchor_request = Some(anchor);

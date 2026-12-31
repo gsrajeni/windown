@@ -23,6 +23,7 @@ use crate::theme::{PreviewTheme, blend_color};
 pub enum PreviewEvent {
     ToggleTaskCheckbox(usize),
     OpenLink(String),
+    HoverLink(String),
     JumpToAnchor(String),
     JumpToSourceLine(usize),
     CopyCode(String),
@@ -128,8 +129,11 @@ fn interpolate_preview_scroll_y(
         return None;
     }
     let approx_editor_line = editor_fraction.clamp(0.0, 1.0) * (total_lines as f32);
-    if approx_editor_line <= 0.5 {
+    if editor_fraction <= 0.01 || approx_editor_line <= 0.5 {
         return Some(0.0);
+    }
+    if editor_fraction >= 0.99 {
+        return Some(100_000.0);
     }
 
     let mut prev_line = 0.0_f32;
@@ -893,6 +897,7 @@ fn render_inline_spans_flow(
                     let resp = ui.add(egui::Label::new(rt).sense(Sense::click()));
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        events.push(PreviewEvent::HoverLink(url.clone()));
                     }
                     let tip = if title.is_empty() {
                         url.clone()
@@ -922,6 +927,7 @@ fn render_inline_spans_flow(
                         .on_hover_text(format!("Jump to footnote {number}"));
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        events.push(PreviewEvent::HoverLink(format!("#fn{number}")));
                     }
                     if resp.clicked() {
                         events.push(PreviewEvent::JumpToAnchor(format!("fn{number}")));

@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::editor::{byte_to_char_idx, find_all_byte_ranges};
 use crate::markdown::{RenderedDocument, parse_markdown, presumed_file_name};
@@ -124,6 +124,7 @@ pub struct DocumentTab {
 
     undo_stack: Vec<UndoSnapshot>,
     redo_stack: Vec<UndoSnapshot>,
+    last_typing_undo_at: Option<Instant>,
 }
 
 impl DocumentTab {
@@ -145,6 +146,7 @@ impl DocumentTab {
             last_disk_modified: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            last_typing_undo_at: None,
         }
     }
 
@@ -171,6 +173,7 @@ impl DocumentTab {
             last_disk_modified: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            last_typing_undo_at: None,
         }
     }
 
@@ -200,6 +203,7 @@ impl DocumentTab {
             last_disk_modified: modified,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            last_typing_undo_at: None,
         })
     }
 
@@ -238,6 +242,7 @@ impl DocumentTab {
     }
 
     pub fn push_undo_snapshot(&mut self) {
+        self.last_typing_undo_at = None;
         if self
             .undo_stack
             .last()
@@ -253,6 +258,35 @@ impl DocumentTab {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
+    }
+
+    /// Coalesce rapid single-word typing keystrokes (< 650 ms apart, non-whitespace/newline)
+    /// so `Ctrl+Z` undoes natural word/phrase chunks rather than 1 character at a time.
+    pub fn push_typing_undo_snapshot(&mut self, previous_markdown: &str, new_markdown: &str) {
+        let now = Instant::now();
+        let diff_bytes = new_markdown.len().abs_diff(previous_markdown.len());
+        let broke_word = new_markdown.ends_with(' ')
+            || new_markdown.ends_with('\n')
+            || diff_bytes > 4
+            || new_markdown.len() < previous_markdown.len();
+
+        let should_coalesce = !broke_word
+            && self
+                .last_typing_undo_at
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(650))
+            && !self.undo_stack.is_empty();
+
+        self.redo_stack.clear();
+        if !should_coalesce {
+            self.undo_stack.push(UndoSnapshot {
+                markdown: previous_markdown.to_string(),
+                selection: self.selection,
+            });
+            if self.undo_stack.len() > MAX_UNDO_HISTORY {
+                self.undo_stack.remove(0);
+            }
+        }
+        self.last_typing_undo_at = Some(now);
     }
 
     pub fn can_undo(&self) -> bool {
