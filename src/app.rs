@@ -20,6 +20,10 @@ use crate::editor::{
     compute_smart_home_cursor, handle_matching_char_input, handle_smart_backspace,
     handle_smart_enter, handle_smart_tab, indent_selected_lines, unindent_selected_lines,
 };
+use crate::fonts::{install_system_fonts, proportional_font};
+use crate::icons::{
+    VectorIcon, paint_vector_icon, toolbar_icon_button, toolbar_typo_button,
+};
 use crate::markdown::{
     HtmlExportOptions, render_standalone_html, toggle_task_checkbox_in_markdown,
 };
@@ -27,7 +31,7 @@ use crate::pdf::export_markdown_to_pdf;
 use crate::plugins::{BuiltinPlugin, ExternalPlugin};
 use crate::preferences::{AppPaths, Preferences, WordCountType};
 use crate::preview::{PreviewEvent, PreviewViewState, show_preview_pane};
-use crate::theme::{EditorTheme, PreviewTheme, blend_color};
+use crate::theme::{EditorTheme, PreviewTheme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingCloseAction {
@@ -71,6 +75,7 @@ impl WinDownApp {
         piped_stdin: Option<String>,
     ) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        install_system_fonts(&cc.egui_ctx);
 
         let paths = AppPaths::resolve();
         let _ = paths.ensure_provisioned();
@@ -1098,118 +1103,197 @@ impl WinDownApp {
         });
     }
 
-    fn show_toolbar(&mut self, ui: &mut Ui) {
+    fn toggle_dark_light_workspace(&mut self, ctx: &Context) {
+        let currently_dark = self.editor_theme.is_dark() || self.preview_theme.is_dark();
+        if currently_dark {
+            self.prefs.editor_style_name = "Mou Fresh Air+".to_string();
+            self.prefs.html_style_name = "GitHub2".to_string();
+        } else {
+            self.prefs.editor_style_name = "Tomorrow+".to_string();
+            self.prefs.html_style_name = "Clearness Dark".to_string();
+        }
+        let _ = self.prefs.save(&self.paths);
+        self.reload_themes_and_rerender(ctx);
+    }
+
+    fn show_toolbar(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = 2.0;
 
             // Group 1: Shift Left / Right
-            if ui.button("⇤").on_hover_text("Shift Left (Unindent)").clicked() {
+            if toolbar_icon_button(ui, VectorIcon::ShiftLeft, None, "Shift Left (Ctrl+[)").clicked()
+            {
                 self.run_format(FormatAction::Unindent);
             }
-            if ui.button("⇥").on_hover_text("Shift Right (Indent)").clicked() {
+            if toolbar_icon_button(ui, VectorIcon::ShiftRight, None, "Shift Right (Ctrl+])")
+                .clicked()
+            {
                 self.run_format(FormatAction::Indent);
             }
-            ui.separator();
+            toolbar_divider(ui);
 
-            // Group 2: Text Styles
-            if ui
-                .button(RichText::new("B").strong())
-                .on_hover_text("Strong (**bold**)")
-                .clicked()
+            // Group 2: Text Styles (True Bold, Italic, Underline, Strikethrough, Highlight)
+            if toolbar_typo_button(ui, "B", true, false, false, false, "Strong (Ctrl+B)").clicked()
             {
                 self.run_format(FormatAction::Strong);
             }
-            if ui
-                .button(RichText::new("I").italics())
-                .on_hover_text("Emphasize (*italic*)")
+            if toolbar_typo_button(ui, "I", false, true, false, false, "Emphasize (Ctrl+I)")
                 .clicked()
             {
                 self.run_format(FormatAction::Emphasis);
             }
-            if ui
-                .button(RichText::new("U").underline())
-                .on_hover_text("Underline (_underline_)")
+            if toolbar_typo_button(ui, "U", false, false, true, false, "Underline (Ctrl+U)")
                 .clicked()
             {
                 self.run_format(FormatAction::Underline);
             }
-            if ui
-                .button(RichText::new("S").strikethrough())
-                .on_hover_text("Strikethrough (~~text~~)")
-                .clicked()
+            if toolbar_typo_button(
+                ui,
+                "S",
+                false,
+                false,
+                false,
+                true,
+                "Strikethrough (Ctrl+Shift+X)",
+            )
+            .clicked()
             {
                 self.run_format(FormatAction::Strikethrough);
             }
-            if ui
-                .button("==")
-                .on_hover_text("Highlight (==text==)")
-                .clicked()
+            if toolbar_typo_button(
+                ui,
+                "==",
+                true,
+                false,
+                false,
+                false,
+                "Highlight (Ctrl+Shift+H)",
+            )
+            .clicked()
             {
                 self.run_format(FormatAction::Highlight);
             }
-            ui.separator();
+            toolbar_divider(ui);
 
             // Group 3: Headings H1 / H2 / H3
             for lvl in 1..=3 {
-                if ui
-                    .button(RichText::new(format!("H{lvl}")).strong())
-                    .on_hover_text(format!("Convert to Heading {lvl}"))
-                    .clicked()
+                if toolbar_typo_button(
+                    ui,
+                    &format!("H{lvl}"),
+                    true,
+                    false,
+                    false,
+                    false,
+                    &format!("Heading {lvl} (Ctrl+{lvl})"),
+                )
+                .clicked()
                 {
                     self.run_format(FormatAction::Heading(lvl));
                 }
             }
-            ui.separator();
+            toolbar_divider(ui);
 
             // Group 4: Lists & Blockquote
-            if ui.button("• List").on_hover_text("Unordered List").clicked() {
+            if toolbar_icon_button(
+                ui,
+                VectorIcon::BulletList,
+                None,
+                "Unordered List (Ctrl+Shift+U)",
+            )
+            .clicked()
+            {
                 self.run_format(FormatAction::UnorderedList);
             }
-            if ui.button("1. List").on_hover_text("Ordered List").clicked() {
+            if toolbar_icon_button(
+                ui,
+                VectorIcon::OrderedList,
+                None,
+                "Ordered List (Ctrl+Shift+O)",
+            )
+            .clicked()
+            {
                 self.run_format(FormatAction::OrderedList);
             }
-            if ui.button("☑ Task").on_hover_text("Task List").clicked() {
+            if toolbar_icon_button(ui, VectorIcon::TaskCheck, None, "Task List (- [ ])").clicked() {
                 self.run_format(FormatAction::TaskList);
             }
-            if ui.button("❝ Quote").on_hover_text("Blockquote").clicked() {
+            if toolbar_icon_button(
+                ui,
+                VectorIcon::Blockquote,
+                None,
+                "Blockquote (Ctrl+Shift+Q)",
+            )
+            .clicked()
+            {
                 self.run_format(FormatAction::Blockquote);
             }
-            ui.separator();
+            toolbar_divider(ui);
 
             // Group 5: Code, Link, Image, Comment
-            if ui.button("`code`").on_hover_text("Inline Code").clicked() {
+            if toolbar_icon_button(ui, VectorIcon::InlineCode, None, "Inline Code (Ctrl+K)")
+                .clicked()
+            {
                 self.run_format(FormatAction::InlineCode);
             }
-            if ui.button("🔗 Link").on_hover_text("Insert Link").clicked() {
+            if toolbar_icon_button(ui, VectorIcon::Link, None, "Insert Link (Ctrl+L)").clicked() {
                 self.run_format(FormatAction::Link(None));
             }
-            if ui.button("🖼 Image").on_hover_text("Insert Image").clicked() {
+            if toolbar_icon_button(ui, VectorIcon::Image, None, "Insert Image (Ctrl+Shift+I)")
+                .clicked()
+            {
                 self.run_format(FormatAction::Image(None));
             }
-            if ui.button("<!-->").on_hover_text("HTML Comment").clicked() {
+            if toolbar_icon_button(ui, VectorIcon::Comment, None, "HTML Comment (Ctrl+/)")
+                .clicked()
+            {
                 self.run_format(FormatAction::Comment);
             }
-            ui.separator();
+            toolbar_divider(ui);
 
             // Group 6: Copy HTML & Export PDF
-            if ui
-                .button("Copy HTML")
-                .on_hover_text("Copy rendered HTML to clipboard")
-                .clicked()
+            if toolbar_icon_button(
+                ui,
+                VectorIcon::CopyHtml,
+                Some("HTML"),
+                "Copy rendered HTML to clipboard (Ctrl+Alt+C)",
+            )
+            .clicked()
             {
                 self.copy_active_html_to_clipboard();
             }
-            if ui
-                .button("Export PDF")
-                .on_hover_text("Export document to vector PDF")
-                .clicked()
+            if toolbar_icon_button(
+                ui,
+                VectorIcon::ExportPdf,
+                Some("PDF"),
+                "Export document to vector PDF",
+            )
+            .clicked()
             {
                 self.export_active_pdf();
             }
 
-            // Right-aligned Outline jump menu & Layout dropdown (matching MacDown's Layout toolbar button)
+            // Right-aligned Dark/Light toggle, Outline jump menu & Layout dropdown
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.menu_button("◫ Layout ▾", |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+
+                let is_dark = self.editor_theme.is_dark() || self.preview_theme.is_dark();
+                let mode_tip = if is_dark {
+                    "Switch to Light Mode (Mou Fresh Air+ / GitHub2)"
+                } else {
+                    "Switch to Dark Mode (Tomorrow+ / Clearness Dark)"
+                };
+                if toolbar_icon_button(
+                    ui,
+                    VectorIcon::ThemeToggle,
+                    Some(if is_dark { "Dark" } else { "Light" }),
+                    mode_tip,
+                )
+                .clicked()
+                {
+                    self.toggle_dark_light_workspace(ctx);
+                }
+
+                ui.menu_button("Layout", |ui| {
                     let ed_lbl = if self.editor_visible {
                         "Hide Editor Pane"
                     } else {
@@ -1233,11 +1317,11 @@ impl WinDownApp {
                         self.set_split_ratio(0.5);
                         ui.close_menu();
                     }
-                    if ui.button("Split 3:1").clicked() {
+                    if ui.button("Split 3:1 (Wide Left)").clicked() {
                         self.set_split_ratio(0.75);
                         ui.close_menu();
                     }
-                    if ui.button("Split 1:3").clicked() {
+                    if ui.button("Split 1:3 (Wide Right)").clicked() {
                         self.set_split_ratio(0.25);
                         ui.close_menu();
                     }
@@ -1248,7 +1332,7 @@ impl WinDownApp {
                     .get(self.active_tab)
                     .map(|t| t.rendered.outline.clone())
                     .unwrap_or_default();
-                ui.menu_button(format!("§ Outline ({}) ▾", outline.len()), |ui| {
+                ui.menu_button(format!("Outline ({})", outline.len()), |ui| {
                     if outline.is_empty() {
                         ui.add_enabled(false, egui::Button::new("(No headings in document)"));
                     } else {
@@ -1281,50 +1365,109 @@ impl WinDownApp {
             ui.spacing_mut().item_spacing.x = 4.0;
             let mut close_idx: Option<usize> = None;
             let mut select_idx: Option<usize> = None;
+            let dark = ui.visuals().dark_mode;
+            let accent = Color32::from_rgb(0x25, 0x63, 0xeb);
 
             for (idx, tab) in self.tabs.iter().enumerate() {
                 let is_active = idx == self.active_tab;
-                let dirty_prefix = if tab.is_modified() { "● " } else { "" };
-                let title = format!("{dirty_prefix}{}", tab.display_title(&self.prefs));
+                let title = tab.display_title(&self.prefs);
+                let is_dirty = tab.is_modified();
 
                 let bg = if is_active {
-                    ui.visuals().selection.bg_fill
+                    if dark {
+                        Color32::from_rgb(0x25, 0x2b, 0x36)
+                    } else {
+                        Color32::WHITE
+                    }
+                } else if dark {
+                    Color32::from_rgb(0x18, 0x1c, 0x23)
                 } else {
-                    ui.visuals().widgets.inactive.bg_fill
+                    Color32::from_rgb(0xee, 0xf2, 0xf6)
                 };
 
-                Frame::NONE
+                let border_col = if is_active {
+                    if dark {
+                        Color32::from_rgb(0x3b, 0x44, 0x54)
+                    } else {
+                        Color32::from_rgb(0xcb, 0xd5, 0xe1)
+                    }
+                } else {
+                    Color32::TRANSPARENT
+                };
+
+                let tab_frame = Frame::NONE
                     .fill(bg)
-                    .corner_radius(5.0)
-                    .inner_margin(Margin::symmetric(8, 4))
+                    .stroke(Stroke::new(1.0_f32, border_col))
+                    .corner_radius(6.0)
+                    .inner_margin(Margin::symmetric(10, 5))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if is_dirty {
+                                let (dot_r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                ui.painter().circle_filled(dot_r.center(), 3.2, accent);
+                            }
+
                             let lbl = ui.add(
-                                egui::Label::new(if is_active {
-                                    RichText::new(&title).strong()
-                                } else {
+                                egui::Label::new(
                                     RichText::new(&title)
-                                })
+                                        .font(proportional_font(12.5, is_active))
+                                        .color(if is_active {
+                                            ui.visuals().strong_text_color()
+                                        } else {
+                                            ui.visuals().text_color()
+                                        }),
+                                )
                                 .sense(Sense::click()),
                             );
+                            if lbl.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
                             if lbl.clicked() {
                                 select_idx = Some(idx);
                             }
                             if let Some(fp) = &tab.file_path {
                                 lbl.on_hover_text(fp.display().to_string());
                             }
-                            if ui
-                                .small_button("×")
-                                .on_hover_text("Close tab")
-                                .clicked()
-                            {
+
+                            let (close_r, close_resp) =
+                                ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+                            if close_resp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                ui.painter().rect_filled(
+                                    close_r,
+                                    4.0,
+                                    ui.visuals().widgets.hovered.bg_fill,
+                                );
+                            }
+                            let icon_r = egui::Rect::from_center_size(
+                                close_r.center(),
+                                Vec2::splat(10.0),
+                            );
+                            paint_vector_icon(
+                                ui.painter(),
+                                icon_r,
+                                VectorIcon::Close,
+                                ui.visuals().text_color(),
+                            );
+                            if close_resp.on_hover_text("Close tab (Ctrl+W)").clicked() {
                                 close_idx = Some(idx);
                             }
                         });
                     });
+
+                if is_active {
+                    let r = tab_frame.response.rect;
+                    ui.painter().hline(
+                        (r.left() + 6.0)..=(r.right() - 6.0),
+                        r.top() + 0.5,
+                        Stroke::new(2.0_f32, accent),
+                    );
+                }
             }
 
-            if ui.button("＋").on_hover_text("New Document").clicked() {
+            if toolbar_icon_button(ui, VectorIcon::Plus, None, "New Document (Ctrl+N)").clicked() {
                 self.new_tab();
             }
 
@@ -1363,14 +1506,14 @@ impl WinDownApp {
                 find_resp.request_focus();
             }
 
-            if ui.button("◀ Prev").clicked()
+            if ui.button("Prev").clicked()
                 && let Some(tab) = self.tabs.get(self.active_tab)
             {
                 jump_sel = self
                     .find_state
                     .find_step(&tab.markdown, tab.selection.0, false);
             }
-            if ui.button("Next ▶").clicked()
+            if ui.button("Next").clicked()
                 && let Some(tab) = self.tabs.get(self.active_tab)
             {
                 jump_sel = self
@@ -1378,7 +1521,7 @@ impl WinDownApp {
                     .find_step(&tab.markdown, tab.selection.1, true);
             }
 
-            ui.checkbox(&mut self.find_state.case_sensitive, "Aa");
+            ui.checkbox(&mut self.find_state.case_sensitive, "Match Case");
 
             let count = self
                 .tabs
@@ -1393,7 +1536,7 @@ impl WinDownApp {
             });
 
             if ui
-                .selectable_label(self.find_state.show_replace, "Replace ▾")
+                .selectable_label(self.find_state.show_replace, "Replace")
                 .clicked()
             {
                 self.find_state.show_replace = !self.find_state.show_replace;
@@ -1421,7 +1564,7 @@ impl WinDownApp {
                 }
             }
 
-            if ui.small_button("✕").on_hover_text("Close Find bar (Esc)").clicked()
+            if toolbar_icon_button(ui, VectorIcon::Close, None, "Close Find bar (Esc)").clicked()
                 || ui.input(|i| i.key_pressed(Key::Escape))
             {
                 self.find_state.visible = false;
@@ -1684,51 +1827,59 @@ impl WinDownApp {
                 }
             }
 
-            // Right: Quick Style/Theme selectors + MacDown Word Count selector popup!
+            // Right: Quick Style/Theme selectors + MacDown Word Count selector popup (zero tofu icons)
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+
                 if self.prefs.editor_show_word_count
                     && let Some(tab) = self.tabs.get(self.active_tab)
                 {
                     let c = tab.rendered.counts;
                     let summary = match self.prefs.editor_word_count_type {
-                        WordCountType::Words => format!("{} words ▾", c.words),
-                        WordCountType::Characters => format!("{} characters ▾", c.characters),
+                        WordCountType::Words => format!("{} words", c.words),
+                        WordCountType::Characters => format!("{} chars", c.characters),
                         WordCountType::CharactersNoSpaces => {
-                            format!("{} characters (no spaces) ▾", c.characters_no_spaces)
+                            format!("{} chars (no spaces)", c.characters_no_spaces)
                         }
                     };
-                    ui.menu_button(RichText::new(summary).strong(), |ui| {
-                        for (mode, label) in [
-                            (WordCountType::Words, format!("{} words", c.words)),
-                            (
-                                WordCountType::Characters,
-                                format!("{} characters", c.characters),
-                            ),
-                            (
-                                WordCountType::CharactersNoSpaces,
-                                format!("{} characters (no spaces)", c.characters_no_spaces),
-                            ),
-                        ] {
-                            if ui
-                                .selectable_label(self.prefs.editor_word_count_type == mode, label)
-                                .clicked()
-                            {
-                                self.prefs.editor_word_count_type = mode;
-                                let _ = self.prefs.save(&self.paths);
-                                ui.close_menu();
+                    ui.menu_button(
+                        RichText::new(summary).font(proportional_font(12.0, true)),
+                        |ui| {
+                            for (mode, label) in [
+                                (WordCountType::Words, format!("{} words", c.words)),
+                                (
+                                    WordCountType::Characters,
+                                    format!("{} characters", c.characters),
+                                ),
+                                (
+                                    WordCountType::CharactersNoSpaces,
+                                    format!("{} characters (no spaces)", c.characters_no_spaces),
+                                ),
+                            ] {
+                                if ui
+                                    .selectable_label(
+                                        self.prefs.editor_word_count_type == mode,
+                                        label,
+                                    )
+                                    .clicked()
+                                {
+                                    self.prefs.editor_word_count_type = mode;
+                                    let _ = self.prefs.save(&self.paths);
+                                    ui.close_menu();
+                                }
                             }
-                        }
-                    });
-                    ui.separator();
+                        },
+                    );
+                    toolbar_divider(ui);
                 }
 
                 // Quick Preview CSS Style switcher
                 let cur_style = if self.prefs.html_style_name.is_empty() {
-                    "CSS: None"
+                    "None"
                 } else {
                     &self.prefs.html_style_name
                 };
-                ui.menu_button(format!("👁 {cur_style} ▾"), |ui| {
+                ui.menu_button(format!("Preview: {cur_style}"), |ui| {
                     let styles = self.prefs_window.available_styles.clone();
                     for name in styles {
                         if ui
@@ -1745,11 +1896,11 @@ impl WinDownApp {
 
                 // Quick Editor Theme switcher
                 let cur_theme = if self.prefs.editor_style_name.is_empty() {
-                    "Theme: None"
+                    "None"
                 } else {
                     &self.prefs.editor_style_name
                 };
-                ui.menu_button(format!("✎ {cur_theme} ▾"), |ui| {
+                ui.menu_button(format!("Editor: {cur_theme}"), |ui| {
                     let themes = self.prefs_window.available_themes.clone();
                     for name in themes {
                         if ui
@@ -1872,32 +2023,58 @@ impl eframe::App for WinDownApp {
             )));
         }
 
-        // Top Chrome: Menu bar, optional MacDown Toolbar, Multi-Tab bar, optional Find/Replace bar
-        TopBottomPanel::top("windown_top_chrome").show(ctx, |ui| {
-            self.show_menu_bar(ui, ctx);
-            if self.prefs.show_toolbar {
-                ui.separator();
-                self.show_toolbar(ui);
-            }
-            if self.tabs.len() > 1
-                || self
-                    .tabs
-                    .first()
-                    .is_some_and(|t| t.file_path.is_some() || t.is_modified())
-            {
-                ui.separator();
-                self.show_tab_bar(ui);
-            }
-            if self.find_state.visible {
-                ui.separator();
-                self.show_find_replace_bar(ui);
-            }
-        });
+        // Top Chrome: Sleek Menu bar, Segmented Toolbar, Multi-Tab Strip, optional Find/Replace bar
+        let dark_chrome = ctx.style().visuals.dark_mode;
+        let top_bg = if dark_chrome {
+            Color32::from_rgb(0x16, 0x19, 0x20)
+        } else {
+            Color32::from_rgb(0xf8, 0xfa, 0xfc)
+        };
+        let border_line = if dark_chrome {
+            Color32::from_rgb(0x2a, 0x30, 0x3c)
+        } else {
+            Color32::from_rgb(0xe2, 0xe8, 0xf0)
+        };
+
+        TopBottomPanel::top("windown_top_chrome")
+            .frame(
+                Frame::NONE
+                    .fill(top_bg)
+                    .inner_margin(Margin::symmetric(10, 5))
+                    .stroke(Stroke::new(1.0_f32, border_line)),
+            )
+            .show(ctx, |ui| {
+                self.show_menu_bar(ui, ctx);
+                if self.prefs.show_toolbar {
+                    hairline_hsep(ui, border_line);
+                    self.show_toolbar(ui, ctx);
+                }
+                if self.tabs.len() > 1
+                    || self
+                        .tabs
+                        .first()
+                        .is_some_and(|t| t.file_path.is_some() || t.is_modified())
+                {
+                    hairline_hsep(ui, border_line);
+                    self.show_tab_bar(ui);
+                }
+                if self.find_state.visible {
+                    hairline_hsep(ui, border_line);
+                    self.show_find_replace_bar(ui);
+                }
+            });
 
         // Bottom Status & Word Count Bar
-        TopBottomPanel::bottom("windown_bottom_status").show(ctx, |ui| {
-            self.show_status_bar(ui, ctx);
-        });
+        TopBottomPanel::bottom("windown_bottom_status")
+            .frame(
+                Frame::NONE
+                    .fill(top_bg)
+                    .inner_margin(Margin::symmetric(12, 5))
+                    .stroke(Stroke::new(1.0_f32, border_line)),
+            )
+            .show(ctx, |ui| {
+                self.show_status_bar(ui, ctx);
+            });
 
         // Central Split View: Editor & Live Preview (respecting `editor_on_right`, `editor_visible`, `preview_visible`)
         CentralPanel::default()
@@ -1982,15 +2159,23 @@ impl eframe::App for WinDownApp {
                         }
 
                         let div_color = if div_resp.hovered() || div_resp.dragged() {
-                            ui.visuals().selection.stroke.color
+                            Color32::from_rgb(0x25, 0x63, 0xeb)
                         } else {
-                            blend_color(
-                                self.editor_theme.background,
-                                self.preview_theme.hr_color,
-                                0.5,
-                            )
+                            border_line
                         };
-                        ui.painter().rect_filled(divider_rect, 0.0, div_color);
+                        let thin_div = egui::Rect::from_center_size(
+                            divider_rect.center(),
+                            Vec2::new(
+                                if div_resp.hovered() || div_resp.dragged() {
+                                    3.0
+                                } else {
+                                    1.0
+                                },
+                                divider_rect.height(),
+                            ),
+                        );
+                        ui.painter().rect_filled(divider_rect, 0.0, top_bg);
+                        ui.painter().rect_filled(thin_div, 0.0, div_color);
 
                         let mut right_ui = ui.new_child(
                             egui::UiBuilder::new()
@@ -2124,13 +2309,85 @@ fn load_preview_theme(paths: &AppPaths, name: &str) -> PreviewTheme {
         .unwrap_or_default()
 }
 
+fn toolbar_divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 20.0), Sense::hover());
+    let col = if ui.visuals().dark_mode {
+        Color32::from_rgb(0x30, 0x37, 0x45)
+    } else {
+        Color32::from_rgb(0xd8, 0xe0, 0xea)
+    };
+    ui.painter().vline(
+        rect.center().x,
+        (rect.top() + 3.0)..=(rect.bottom() - 3.0),
+        Stroke::new(1.0_f32, col),
+    );
+}
+
+fn hairline_hsep(ui: &mut Ui, color: Color32) {
+    ui.add_space(3.0);
+    let r = ui.available_rect_before_wrap();
+    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0_f32, color));
+    ui.add_space(4.0);
+}
+
 fn apply_chrome_visuals(ctx: &Context, editor_theme: &EditorTheme, preview_theme: &PreviewTheme) {
     let use_dark = editor_theme.is_dark() && preview_theme.is_dark();
-    if use_dark {
-        ctx.set_visuals(Visuals::dark());
+    let mut visuals = if use_dark {
+        Visuals::dark()
     } else {
-        ctx.set_visuals(Visuals::light());
+        Visuals::light()
+    };
+
+    let accent = if use_dark {
+        Color32::from_rgb(0x3b, 0x82, 0xf6)
+    } else {
+        Color32::from_rgb(0x25, 0x63, 0xeb)
+    };
+
+    if use_dark {
+        visuals.panel_fill = Color32::from_rgb(0x16, 0x19, 0x20);
+        visuals.window_fill = Color32::from_rgb(0x1c, 0x20, 0x29);
+        visuals.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x30, 0x37, 0x46));
+        visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(0xd1, 0xd9, 0xe6);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x23, 0x28, 0x34);
+        visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(0xd8, 0xe0, 0xed);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x2c, 0x33, 0x42);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x42, 0x4c, 0x60));
+        visuals.widgets.active.bg_fill = Color32::from_rgb(0x33, 0x3c, 0x4e);
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(0x3b, 0x82, 0xf6, 0x48);
+        visuals.selection.stroke = Stroke::new(1.0_f32, accent);
+    } else {
+        visuals.panel_fill = Color32::from_rgb(0xf8, 0xfa, 0xfc);
+        visuals.window_fill = Color32::WHITE;
+        visuals.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0xd8, 0xe0, 0xea));
+        visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(0x33, 0x41, 0x55);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(0xf1, 0xf5, 0xf9);
+        visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0xe2, 0xe8, 0xf0));
+        visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(0x1e, 0x29, 0x3b);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xe2, 0xe8, 0xf0);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0xcb, 0xd5, 0xe1));
+        visuals.widgets.hovered.fg_stroke.color = Color32::from_rgb(0x0f, 0x17, 0x2a);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(0xd8, 0xe2, 0xee);
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(0x25, 0x63, 0xeb, 0x22);
+        visuals.selection.stroke = Stroke::new(1.0_f32, accent);
     }
+
+    visuals.window_corner_radius = egui::CornerRadius::same(10);
+    visuals.menu_corner_radius = egui::CornerRadius::same(8);
+    visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(4);
+    visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(4);
+    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(4);
+    visuals.widgets.active.corner_radius = egui::CornerRadius::same(4);
+    visuals.widgets.open.corner_radius = egui::CornerRadius::same(4);
+
+    ctx.set_visuals(visuals);
+    ctx.all_styles_mut(|style| {
+        style.spacing.button_padding = Vec2::new(8.5, 4.5);
+        style.spacing.item_spacing = Vec2::new(6.0, 5.0);
+        style.spacing.menu_margin = Margin::same(6);
+    });
 }
 
 fn char_offset_to_line_col(text: &str, char_idx: usize) -> (usize, usize) {

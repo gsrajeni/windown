@@ -88,7 +88,9 @@ fn main() {
             // Peek window size without mutating `first_version_installed` before `WinDownApp::new` runs
             let saved_prefs = std::fs::read_to_string(&paths.preferences_file)
                 .ok()
-                .and_then(|j| serde_json::from_str::<Preferences>(&j).ok())
+                .and_then(|j| {
+                    serde_json::from_str::<Preferences>(j.trim_start_matches('\u{feff}')).ok()
+                })
                 .unwrap_or_default();
 
             let viewport = egui::ViewportBuilder::default()

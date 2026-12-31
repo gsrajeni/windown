@@ -1,14 +1,15 @@
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::path::Path;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align, Color32, CursorIcon, FontFamily, FontId, Frame, Id, Layout, Margin, RichText,
-    ScrollArea, Sense, Stroke, Ui, Vec2,
+    Align, Color32, CursorIcon, Frame, Id, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui,
+    Vec2,
 };
 
-use crate::diagrams::{format_tex_math, render_diagram_to_svg};
+use crate::diagrams::{format_tex_math, paint_diagram_in_ui};
+use crate::fonts::{monospace_font, proportional_font};
+use crate::icons::{VectorIcon, toolbar_icon_button};
 use crate::markdown::{
     DiagramKind, FootnoteEntry, FrontMatterValue, InlineSpan, ListItemNode, OutlineEntry,
     PreviewBlock, RenderedDocument, TableAlign,
@@ -48,6 +49,7 @@ impl PreviewViewState {
 }
 
 /// Render the native GPU-accelerated Markdown live preview pane styled by `PreviewTheme`.
+#[allow(clippy::too_many_arguments)]
 pub fn show_preview_pane(
     ui: &mut Ui,
     doc_id: u64,
@@ -64,7 +66,7 @@ pub fn show_preview_pane(
 
     Frame::NONE
         .fill(theme.background)
-        .inner_margin(Margin::symmetric(24, 22))
+        .inner_margin(Margin::symmetric(32, 26))
         .show(ui, |ui| {
             ui.style_mut().visuals.override_text_color = Some(theme.text_color);
             ui.style_mut().visuals.hyperlink_color = theme.link_color;
@@ -73,7 +75,6 @@ pub fn show_preview_pane(
                 .id_salt(("windown_preview_scroll", doc_id))
                 .auto_shrink([false, false]);
 
-            // Compute target vertical scroll offset if anchor jump or synchronized scrolling fired
             if let Some(anchor) = scroll_to_anchor.take() {
                 if let Some(&target_y) = view_state.anchor_y_offsets.get(&anchor) {
                     scroll_area = scroll_area.vertical_scroll_offset(target_y.max(0.0));
@@ -82,13 +83,11 @@ pub fn show_preview_pane(
                 && (editor_scroll_fraction - view_state.last_synced_editor_fraction).abs() > 0.0015
             {
                 view_state.last_synced_editor_fraction = editor_scroll_fraction;
-                let est_target = interpolate_preview_scroll_y(
+                if let Some(y) = interpolate_preview_scroll_y(
                     editor_scroll_fraction,
                     rendered.counts.lines,
                     &view_state.heading_line_y_offsets,
-                    ui.available_height(),
-                );
-                if let Some(y) = est_target {
+                ) {
                     scroll_area = scroll_area.vertical_scroll_offset(y.max(0.0));
                 }
             }
@@ -107,8 +106,8 @@ pub fn show_preview_pane(
                     content_top,
                 };
 
-                for block in &rendered.blocks {
-                    render_preview_block(ui, block, &ctx, view_state, &mut events);
+                for (idx, block) in rendered.blocks.iter().enumerate() {
+                    render_preview_block(ui, block, idx == 0, &ctx, view_state, &mut events);
                 }
 
                 if prefs.editor_scrolls_past_end {
@@ -120,13 +119,10 @@ pub fn show_preview_pane(
     events
 }
 
-/// Interpolate preview vertical scroll position using heading anchor correspondence
-/// (porting MacDown's `[MPDocument syncScrollers]`).
 fn interpolate_preview_scroll_y(
     editor_fraction: f32,
     total_lines: usize,
     heading_offsets: &[(usize, f32)],
-    _viewport_h: f32,
 ) -> Option<f32> {
     if heading_offsets.is_empty() || total_lines <= 1 {
         return None;
@@ -150,7 +146,6 @@ fn interpolate_preview_scroll_y(
         prev_y = h_y;
     }
 
-    // Past the last heading: extrapolate smoothly beyond last heading Y
     let remaining_lines = ((total_lines as f32) - prev_line).max(1.0);
     let t = ((approx_editor_line - prev_line) / remaining_lines).clamp(0.0, 1.0);
     Some(prev_y + t * 320.0)
@@ -168,6 +163,7 @@ struct PreviewRenderCtx<'a> {
 fn render_preview_block(
     ui: &mut Ui,
     block: &PreviewBlock,
+    is_first_block: bool,
     ctx: &PreviewRenderCtx<'_>,
     view_state: &mut PreviewViewState,
     events: &mut Vec<PreviewEvent>,
@@ -176,8 +172,8 @@ fn render_preview_block(
 
     match block {
         PreviewBlock::FrontMatter(entries) => {
-            render_front_matter_table(ui, entries, ctx);
-            ui.add_space(12.0 * ctx.zoom);
+            render_front_matter_card(ui, entries, ctx);
+            ui.add_space(16.0 * ctx.zoom);
         }
 
         PreviewBlock::Heading {
@@ -186,7 +182,14 @@ fn render_preview_block(
             spans,
             source_line,
         } => {
-            ui.add_space(10.0 * ctx.zoom);
+            if !is_first_block {
+                let top_gap = match level {
+                    1 => 18.0,
+                    2 => 15.0,
+                    _ => 11.0,
+                };
+                ui.add_space(top_gap * ctx.zoom);
+            }
             let y_rel = (ui.cursor().top() - ctx.content_top).max(0.0);
             view_state
                 .anchor_y_offsets
@@ -197,34 +200,30 @@ fn render_preview_block(
 
             let idx = (*level as usize).saturating_sub(1).min(5);
             let h_size = ctx.theme.heading_sizes[idx] * ctx.zoom;
-            render_inline_spans_flow(
-                ui,
-                spans,
-                h_size,
-                ctx.theme.heading_color,
-                true,
-                ctx,
-                events,
-            );
+            let h_color = ctx.theme.heading_colors[idx];
+
+            render_inline_spans_flow(ui, spans, h_size, h_color, true, ctx, events);
 
             if *level <= 2 {
-                ui.add_space(3.0 * ctx.zoom);
+                ui.add_space(5.0 * ctx.zoom);
                 let rect = ui.available_rect_before_wrap();
-                let y = rect.top();
                 ui.painter().hline(
                     rect.x_range(),
-                    y,
-                    Stroke::new(1.0_f32, blend_color(ctx.theme.hr_color, ctx.theme.background, 0.35)),
+                    rect.top(),
+                    Stroke::new(
+                        1.0_f32,
+                        blend_color(ctx.theme.hr_color, ctx.theme.background, 0.30),
+                    ),
                 );
-                ui.add_space(6.0 * ctx.zoom);
+                ui.add_space(9.0 * ctx.zoom);
             } else {
-                ui.add_space(4.0 * ctx.zoom);
+                ui.add_space(5.0 * ctx.zoom);
             }
         }
 
         PreviewBlock::Paragraph(spans) => {
             render_inline_spans_flow(ui, spans, base_fs, ctx.theme.text_color, false, ctx, events);
-            ui.add_space(10.0 * ctx.zoom);
+            ui.add_space(12.0 * ctx.zoom);
         }
 
         PreviewBlock::CodeBlock {
@@ -233,57 +232,65 @@ fn render_preview_block(
             code,
         } => {
             render_code_block(ui, language, accessory_label.as_deref(), code, ctx, events);
-            ui.add_space(12.0 * ctx.zoom);
+            ui.add_space(14.0 * ctx.zoom);
         }
 
         PreviewBlock::Diagram { kind, source } => {
             render_diagram_block(ui, *kind, source, ctx);
-            ui.add_space(12.0 * ctx.zoom);
+            ui.add_space(14.0 * ctx.zoom);
         }
 
         PreviewBlock::MathBlock(expr) => {
             Frame::NONE
                 .fill(ctx.theme.pre_bg)
                 .stroke(Stroke::new(1.0_f32, ctx.theme.pre_border))
-                .corner_radius(6.0)
-                .inner_margin(Margin::symmetric(16, 12))
+                .corner_radius(8.0)
+                .inner_margin(Margin::symmetric(18, 14))
                 .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
                     ui.vertical_centered(|ui| {
                         let formatted = format_tex_math(expr);
                         ui.label(
                             RichText::new(formatted)
-                                .size(base_fs * 1.15)
+                                .font(proportional_font(base_fs * 1.18, false))
                                 .italics()
-                                .color(ctx.theme.heading_color),
+                                .color(ctx.theme.strong_color),
                         );
                     });
                 });
-            ui.add_space(12.0 * ctx.zoom);
+            ui.add_space(14.0 * ctx.zoom);
         }
 
         PreviewBlock::BlockQuote(blocks) => {
-            let quote_bg = blend_color(ctx.theme.background, ctx.theme.pre_bg, 0.45);
+            let quote_bg = blend_color(ctx.theme.background, ctx.theme.pre_bg, 0.55);
             let resp = Frame::NONE
                 .fill(quote_bg)
+                .corner_radius(4.0)
                 .inner_margin(Margin {
-                    left: 16,
-                    right: 10,
-                    top: 6,
+                    left: 18,
+                    right: 14,
+                    top: 10,
                     bottom: 4,
                 })
                 .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
                     ui.style_mut().visuals.override_text_color = Some(ctx.theme.blockquote_fg);
-                    for b in blocks {
-                        render_preview_block(ui, b, ctx, view_state, events);
+                    for (b_i, b) in blocks.iter().enumerate() {
+                        render_preview_block(ui, b, b_i == 0, ctx, view_state, events);
                     }
                 });
             let r = resp.response.rect;
+            let accent = if ctx.theme.is_dark() {
+                Color32::from_rgb(0x60, 0xa5, 0xfa)
+            } else {
+                Color32::from_rgb(0x3b, 0x82, 0xf6)
+            };
             ui.painter().vline(
-                r.left() + 1.5,
+                r.left() + 2.0,
                 r.y_range(),
-                Stroke::new(3.5_f32, ctx.theme.blockquote_border),
+                Stroke::new(3.5_f32, blend_color(ctx.theme.blockquote_border, accent, 0.45)),
             );
-            ui.add_space(10.0 * ctx.zoom);
+            ui.add_space(12.0 * ctx.zoom);
         }
 
         PreviewBlock::List {
@@ -302,7 +309,7 @@ fn render_preview_block(
                     events,
                 );
             }
-            ui.add_space(6.0 * ctx.zoom);
+            ui.add_space(8.0 * ctx.zoom);
         }
 
         PreviewBlock::Table {
@@ -311,23 +318,22 @@ fn render_preview_block(
             rows,
         } => {
             render_markdown_table(ui, alignments, headers, rows, ctx, events);
-            ui.add_space(12.0 * ctx.zoom);
+            ui.add_space(14.0 * ctx.zoom);
         }
 
         PreviewBlock::Toc => {
             Frame::NONE
                 .fill(ctx.theme.pre_bg)
                 .stroke(Stroke::new(1.0_f32, ctx.theme.pre_border))
-                .corner_radius(6.0)
-                .inner_margin(Margin::symmetric(14, 10))
+                .corner_radius(8.0)
+                .inner_margin(Margin::symmetric(16, 12))
                 .show(ui, |ui| {
                     ui.label(
                         RichText::new("Table of Contents")
-                            .strong()
-                            .size(base_fs)
-                            .color(ctx.theme.heading_color),
+                            .font(proportional_font(base_fs * 0.96, true))
+                            .color(ctx.theme.strong_color),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     let min_lvl = ctx.outline.iter().map(|e| e.level).min().unwrap_or(1);
                     for entry in ctx.outline {
                         let indent = (entry.level.saturating_sub(min_lvl) as f32) * 16.0 * ctx.zoom;
@@ -335,8 +341,8 @@ fn render_preview_block(
                             ui.add_space(indent);
                             let link = ui.add(
                                 egui::Label::new(
-                                    RichText::new(format!("• {}", entry.title))
-                                        .size(base_fs * 0.94)
+                                    RichText::new(format!("•  {}", entry.title))
+                                        .font(proportional_font(base_fs * 0.92, false))
                                         .color(ctx.theme.link_color),
                                 )
                                 .sense(Sense::click()),
@@ -351,15 +357,15 @@ fn render_preview_block(
                         });
                     }
                 });
-            ui.add_space(12.0 * ctx.zoom);
+            ui.add_space(14.0 * ctx.zoom);
         }
 
         PreviewBlock::HorizontalRule => {
-            ui.add_space(6.0 * ctx.zoom);
+            ui.add_space(8.0 * ctx.zoom);
             let rect = ui.available_rect_before_wrap();
             ui.painter()
                 .hline(rect.x_range(), rect.top(), Stroke::new(1.2_f32, ctx.theme.hr_color));
-            ui.add_space(12.0 * ctx.zoom);
+            ui.add_space(14.0 * ctx.zoom);
         }
 
         PreviewBlock::FootnotesSection(entries) => {
@@ -379,7 +385,7 @@ fn render_list_item(
 ) {
     let base_fs = ctx.theme.base_font_size * ctx.zoom;
     ui.horizontal_top(|ui| {
-        ui.add_space(8.0 * ctx.zoom);
+        ui.add_space(6.0 * ctx.zoom);
         if let Some(task) = item.task {
             let mut checked = task.checked;
             let resp = ui.checkbox(&mut checked, "");
@@ -392,10 +398,13 @@ fn render_list_item(
             } else {
                 "•".to_string()
             };
-            ui.label(
-                RichText::new(marker)
-                    .size(base_fs)
-                    .color(ctx.theme.blockquote_fg),
+            ui.add_sized(
+                [18.0 * ctx.zoom, base_fs * 1.4],
+                egui::Label::new(
+                    RichText::new(marker)
+                        .font(proportional_font(base_fs, ordered))
+                        .color(ctx.theme.blockquote_fg),
+                ),
             );
         }
 
@@ -413,9 +422,9 @@ fn render_list_item(
                         ctx,
                         events,
                     );
-                    ui.add_space(3.0 * ctx.zoom);
+                    ui.add_space(4.0 * ctx.zoom);
                 } else {
-                    render_preview_block(ui, b, ctx, view_state, events);
+                    render_preview_block(ui, b, idx == 0, ctx, view_state, events);
                 }
             }
         });
@@ -430,40 +439,75 @@ fn render_code_block(
     ctx: &PreviewRenderCtx<'_>,
     events: &mut Vec<PreviewEvent>,
 ) {
-    let mono_size = (ctx.theme.base_font_size * 0.88 * ctx.zoom).clamp(10.0, 28.0);
+    let mono_size = (ctx.theme.base_font_size * 0.88 * ctx.zoom).clamp(10.5, 28.0);
+    let header_bg = blend_color(
+        ctx.theme.pre_bg,
+        if ctx.theme.is_dark() {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        },
+        0.045,
+    );
+
     Frame::NONE
         .fill(ctx.theme.pre_bg)
         .stroke(Stroke::new(1.0_f32, ctx.theme.pre_border))
-        .corner_radius(6.0)
-        .inner_margin(Margin::symmetric(12, 10))
+        .corner_radius(8.0)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            // Optional header row for code-block accessory badge & Copy button
-            ui.horizontal(|ui| {
-                if let Some(badge) = accessory_label {
-                    ui.label(
-                        RichText::new(badge)
-                            .monospace()
-                            .size(mono_size * 0.85)
-                            .color(ctx.theme.blockquote_fg),
-                    );
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .small_button(RichText::new("Copy").size(mono_size * 0.82))
-                        .on_hover_text("Copy code block to clipboard")
-                        .clicked()
-                    {
-                        events.push(PreviewEvent::CopyCode(code.to_string()));
-                    }
-                });
-            });
 
-            ScrollArea::horizontal()
-                .id_salt(("code_hscroll", code.len(), language))
+            // Top code block header bar (language badge + vector Copy button)
+            Frame::NONE
+                .fill(header_bg)
+                .corner_radius(egui::CornerRadius {
+                    nw: 8,
+                    ne: 8,
+                    sw: 0,
+                    se: 0,
+                })
+                .inner_margin(Margin::symmetric(12, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let badge_text = accessory_label
+                            .filter(|s| !s.is_empty())
+                            .or(if language.is_empty() { None } else { Some(language) })
+                            .unwrap_or("code");
+                        ui.label(
+                            RichText::new(badge_text.to_uppercase())
+                                .font(monospace_font(mono_size * 0.78, true))
+                                .color(ctx.theme.blockquote_fg),
+                        );
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if toolbar_icon_button(
+                                ui,
+                                VectorIcon::Copy,
+                                Some("Copy"),
+                                "Copy code block to clipboard",
+                            )
+                            .clicked()
+                            {
+                                events.push(PreviewEvent::CopyCode(code.to_string()));
+                            }
+                        });
+                    });
+                });
+
+            let sep_rect = ui.available_rect_before_wrap();
+            ui.painter().hline(
+                sep_rect.x_range(),
+                sep_rect.top(),
+                Stroke::new(1.0_f32, ctx.theme.pre_border),
+            );
+
+            // Full unclipped multi-line syntax-highlighted body
+            Frame::NONE
+                .inner_margin(Margin::symmetric(14, 11))
                 .show(ui, |ui| {
                     let mut job = LayoutJob::default();
-                    job.wrap.max_width = f32::INFINITY;
+                    job.wrap.max_width = ui.available_width().max(120.0);
+                    let line_h = Some(mono_size * 1.48);
 
                     if ctx.prefs.html_syntax_highlighting {
                         let lines = highlight_code_lines(
@@ -474,64 +518,55 @@ fn render_code_block(
                         );
                         for (idx, line_spans) in lines.iter().enumerate() {
                             if idx > 0 {
-                                job.append(
-                                    "\n",
-                                    0.0,
-                                    TextFormat::simple(
-                                        FontId::new(mono_size, FontFamily::Monospace),
-                                        ctx.theme.code_fg,
-                                    ),
+                                let mut nl_fmt = TextFormat::simple(
+                                    monospace_font(mono_size, false),
+                                    ctx.theme.code_fg,
                                 );
+                                nl_fmt.line_height = line_h;
+                                job.append("\n", 0.0, nl_fmt);
                             }
                             if ctx.prefs.html_line_numbers {
-                                job.append(
-                                    &format!("{:>3}  ", idx + 1),
-                                    0.0,
-                                    TextFormat::simple(
-                                        FontId::new(mono_size, FontFamily::Monospace),
-                                        ctx.theme.blockquote_fg,
-                                    ),
+                                let mut ln_fmt = TextFormat::simple(
+                                    monospace_font(mono_size, false),
+                                    ctx.theme.blockquote_fg,
                                 );
+                                ln_fmt.line_height = line_h;
+                                job.append(&format!("{:>3}  ", idx + 1), 0.0, ln_fmt);
                             }
                             for span in line_spans {
                                 let mut fmt = TextFormat::simple(
-                                    FontId::new(mono_size, FontFamily::Monospace),
+                                    monospace_font(mono_size, span.bold),
                                     span.fg,
                                 );
                                 fmt.italics = span.italic;
+                                fmt.line_height = line_h;
                                 job.append(&span.text, 0.0, fmt);
                             }
                         }
                     } else {
                         for (idx, line) in code.lines().enumerate() {
                             if idx > 0 {
-                                job.append(
-                                    "\n",
-                                    0.0,
-                                    TextFormat::simple(
-                                        FontId::new(mono_size, FontFamily::Monospace),
-                                        ctx.theme.code_fg,
-                                    ),
+                                let mut nl_fmt = TextFormat::simple(
+                                    monospace_font(mono_size, false),
+                                    ctx.theme.code_fg,
                                 );
+                                nl_fmt.line_height = line_h;
+                                job.append("\n", 0.0, nl_fmt);
                             }
                             if ctx.prefs.html_line_numbers {
-                                job.append(
-                                    &format!("{:>3}  ", idx + 1),
-                                    0.0,
-                                    TextFormat::simple(
-                                        FontId::new(mono_size, FontFamily::Monospace),
-                                        ctx.theme.blockquote_fg,
-                                    ),
+                                let mut ln_fmt = TextFormat::simple(
+                                    monospace_font(mono_size, false),
+                                    ctx.theme.blockquote_fg,
                                 );
+                                ln_fmt.line_height = line_h;
+                                job.append(&format!("{:>3}  ", idx + 1), 0.0, ln_fmt);
                             }
-                            job.append(
-                                line,
-                                0.0,
-                                TextFormat::simple(
-                                    FontId::new(mono_size, FontFamily::Monospace),
-                                    ctx.theme.code_fg,
-                                ),
+                            let mut fmt = TextFormat::simple(
+                                monospace_font(mono_size, false),
+                                ctx.theme.code_fg,
                             );
+                            fmt.line_height = line_h;
+                            job.append(line, 0.0, fmt);
                         }
                     }
 
@@ -546,27 +581,24 @@ fn render_diagram_block(
     source: &str,
     ctx: &PreviewRenderCtx<'_>,
 ) {
-    let svg = render_diagram_to_svg(kind, source, ctx.theme.is_dark());
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (kind as u8).hash(&mut hasher);
-    ctx.theme.is_dark().hash(&mut hasher);
-    source.hash(&mut hasher);
-    let uri = format!("bytes://windown_diag_{:016x}.svg", hasher.finish());
-
+    let title = match kind {
+        DiagramKind::Mermaid => "MERMAID DIAGRAM",
+        DiagramKind::Graphviz => "GRAPHVIZ DIAGRAM",
+    };
     Frame::NONE
         .fill(ctx.theme.pre_bg)
         .stroke(Stroke::new(1.0_f32, ctx.theme.pre_border))
         .corner_radius(8.0)
-        .inner_margin(Margin::same(10))
+        .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
-            let max_w = ui.available_width().max(180.0);
-            ui.vertical_centered(|ui| {
-                ui.add(
-                    egui::Image::from_bytes(uri, svg.into_bytes())
-                        .max_width(max_w)
-                        .fit_to_original_size(ctx.zoom),
-                );
-            });
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new(title)
+                    .font(monospace_font(10.5 * ctx.zoom, true))
+                    .color(ctx.theme.blockquote_fg),
+            );
+            ui.add_space(6.0);
+            paint_diagram_in_ui(ui, kind, source, ctx.theme.is_dark(), ctx.zoom);
         });
 }
 
@@ -580,79 +612,144 @@ fn render_markdown_table(
 ) {
     let col_count = headers.len().max(1);
     let base_fs = ctx.theme.base_font_size * 0.94 * ctx.zoom;
+    let avail_w = ui.available_width().max(200.0);
+    let col_w = ((avail_w - 2.0) / (col_count as f32)).max(64.0);
 
     Frame::NONE
         .stroke(Stroke::new(1.0_f32, ctx.theme.table_border))
-        .corner_radius(4.0)
+        .corner_radius(6.0)
         .show(ui, |ui| {
-            egui::Grid::new(Id::new(("md_table", headers.len(), rows.len(), ui.next_auto_id())))
-                .striped(true)
-                .spacing(Vec2::new(14.0 * ctx.zoom, 8.0 * ctx.zoom))
-                .min_col_width(48.0)
+            // Header Row
+            let header_inner_w = (avail_w - 24.0).max(160.0);
+            let header_cell_w = ((header_inner_w - ((col_count.saturating_sub(1)) as f32) * 8.0)
+                / (col_count as f32))
+                .max(48.0);
+            Frame::NONE
+                .fill(ctx.theme.table_header_bg)
+                .corner_radius(egui::CornerRadius {
+                    nw: 6,
+                    ne: 6,
+                    sw: 0,
+                    se: 0,
+                })
+                .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
-                    for (c_idx, cell) in headers.iter().enumerate() {
-                        let align = to_egui_align(alignments.get(c_idx).copied());
-                        ui.with_layout(Layout::top_down(align), |ui| {
-                            render_inline_spans_flow(
-                                ui,
-                                cell,
-                                base_fs,
-                                ctx.theme.heading_color,
-                                true,
-                                ctx,
-                                events,
-                            );
-                        });
-                    }
-                    ui.end_row();
-
-                    for row in rows {
-                        for c_idx in 0..col_count {
+                    ui.set_min_width(header_inner_w);
+                    ui.set_max_width(header_inner_w);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        for (c_idx, cell) in headers.iter().enumerate() {
                             let align = to_egui_align(alignments.get(c_idx).copied());
-                            ui.with_layout(Layout::top_down(align), |ui| {
-                                if let Some(cell) = row.get(c_idx) {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(header_cell_w, base_fs * 1.35),
+                                Layout::top_down(align),
+                                |ui| {
                                     render_inline_spans_flow(
                                         ui,
                                         cell,
                                         base_fs,
-                                        ctx.theme.text_color,
-                                        false,
+                                        ctx.theme.strong_color,
+                                        true,
                                         ctx,
                                         events,
                                     );
-                                }
-                            });
+                                },
+                            );
                         }
-                        ui.end_row();
-                    }
+                    });
                 });
+
+            // Body Rows with zebra striping and exact-width horizontal dividers
+            let row_inner_w = (avail_w - 24.0).max(160.0);
+            let cell_w = ((row_inner_w - ((col_count.saturating_sub(1)) as f32) * 8.0)
+                / (col_count as f32))
+                .max(48.0);
+            let _ = col_w;
+            for (r_idx, row) in rows.iter().enumerate() {
+                let r_line = ui.available_rect_before_wrap();
+                let line_right = (r_line.left() + row_inner_w + 24.0).min(r_line.right());
+                ui.painter().hline(
+                    r_line.left()..=line_right,
+                    r_line.top(),
+                    Stroke::new(1.0_f32, ctx.theme.table_border),
+                );
+                let row_bg = if r_idx % 2 == 1 {
+                    ctx.theme.table_alt_row_bg
+                } else {
+                    ctx.theme.background
+                };
+                Frame::NONE
+                    .fill(row_bg)
+                    .corner_radius(egui::CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: if r_idx + 1 == rows.len() { 6 } else { 0 },
+                        se: if r_idx + 1 == rows.len() { 6 } else { 0 },
+                    })
+                    .inner_margin(Margin::symmetric(12, 7))
+                    .show(ui, |ui| {
+                        ui.set_min_width(row_inner_w);
+                        ui.set_max_width(row_inner_w);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            for c_idx in 0..col_count {
+                                let align = to_egui_align(alignments.get(c_idx).copied());
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(cell_w, base_fs * 1.3),
+                                    Layout::top_down(align),
+                                    |ui| {
+                                        if let Some(cell) = row.get(c_idx) {
+                                            render_inline_spans_flow(
+                                                ui,
+                                                cell,
+                                                base_fs,
+                                                ctx.theme.text_color,
+                                                false,
+                                                ctx,
+                                                events,
+                                            );
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                    });
+            }
         });
 }
 
-fn render_front_matter_table(
+fn render_front_matter_card(
     ui: &mut Ui,
     entries: &[(String, FrontMatterValue)],
     ctx: &PreviewRenderCtx<'_>,
 ) {
-    let fs = ctx.theme.base_font_size * 0.9 * ctx.zoom;
+    let fs = ctx.theme.base_font_size * 0.90 * ctx.zoom;
+    let pill_bg = blend_color(
+        ctx.theme.background,
+        ctx.theme.link_color,
+        if ctx.theme.is_dark() { 0.22 } else { 0.12 },
+    );
+
     Frame::NONE
-        .fill(ctx.theme.table_alt_row_bg)
+        .fill(ctx.theme.pre_bg)
         .stroke(Stroke::new(1.0_f32, ctx.theme.table_border))
-        .corner_radius(5.0)
-        .inner_margin(Margin::symmetric(10, 8))
+        .corner_radius(8.0)
+        .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
-            egui::Grid::new(Id::new(("front_matter_grid", entries.len(), ui.next_auto_id())))
-                .striped(true)
-                .spacing(Vec2::new(16.0, 6.0))
+            ui.set_min_width(ui.available_width());
+            egui::Grid::new(Id::new(("front_matter_kv_grid", entries.len(), ui.next_auto_id())))
+                .num_columns(2)
+                .spacing(Vec2::new(18.0, 7.0))
                 .show(ui, |ui| {
-                    for (k, _) in entries {
-                        ui.label(RichText::new(k).strong().size(fs).color(ctx.theme.heading_color));
+                    for (k, v) in entries {
+                        ui.label(
+                            RichText::new(k)
+                                .font(proportional_font(fs, true))
+                                .color(ctx.theme.strong_color),
+                        );
+                        render_front_matter_value(ui, v, fs, pill_bg, ctx);
+                        ui.end_row();
                     }
-                    ui.end_row();
-                    for (_, v) in entries {
-                        render_front_matter_value(ui, v, fs, ctx);
-                    }
-                    ui.end_row();
                 });
         });
 }
@@ -661,24 +758,44 @@ fn render_front_matter_value(
     ui: &mut Ui,
     val: &FrontMatterValue,
     fs: f32,
+    pill_bg: Color32,
     ctx: &PreviewRenderCtx<'_>,
 ) {
     match val {
         FrontMatterValue::Scalar(s) => {
-            ui.label(RichText::new(s).size(fs).color(ctx.theme.text_color));
+            ui.label(
+                RichText::new(s)
+                    .font(proportional_font(fs, false))
+                    .color(ctx.theme.text_color),
+            );
         }
         FrontMatterValue::List(items) => {
             ui.horizontal_wrapped(|ui| {
-                for (idx, it) in items.iter().enumerate() {
-                    if idx > 0 {
-                        ui.label(RichText::new("•").size(fs).color(ctx.theme.blockquote_fg));
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                for it in items {
+                    if let FrontMatterValue::Scalar(tag) = it {
+                        Frame::NONE
+                            .fill(pill_bg)
+                            .corner_radius(10.0)
+                            .inner_margin(Margin::symmetric(9, 2))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(tag)
+                                            .font(proportional_font(fs * 0.90, true))
+                                            .color(ctx.theme.link_color),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                            });
+                    } else {
+                        render_front_matter_value(ui, it, fs, pill_bg, ctx);
                     }
-                    render_front_matter_value(ui, it, fs, ctx);
                 }
             });
         }
         FrontMatterValue::Map(sub) => {
-            render_front_matter_table(ui, sub, ctx);
+            render_front_matter_card(ui, sub, ctx);
         }
     }
 }
@@ -706,13 +823,12 @@ fn render_footnotes_section(
         ui.horizontal_top(|ui| {
             ui.label(
                 RichText::new(format!("{}.", entry.number))
-                    .strong()
-                    .size(fs)
+                    .font(proportional_font(fs, true))
                     .color(ctx.theme.blockquote_fg),
             );
             ui.vertical(|ui| {
-                for b in &entry.blocks {
-                    render_preview_block(ui, b, ctx, view_state, events);
+                for (b_i, b) in entry.blocks.iter().enumerate() {
+                    render_preview_block(ui, b, b_i == 0, ctx, view_state, events);
                 }
             });
         });
@@ -727,9 +843,6 @@ fn to_egui_align(align: Option<TableAlign>) -> Align {
     }
 }
 
-/// Render a paragraph/cell/heading's inline spans. When pure text/code/math spans are present
-/// without clickable links or images, renders as a single fast wrapped `LayoutJob`; otherwise uses
-/// `horizontal_wrapped` so clickable links, footnote refs, and inline images remain interactive.
 fn render_inline_spans_flow(
     ui: &mut Ui,
     spans: &[InlineSpan],
@@ -749,25 +862,34 @@ fn render_inline_spans_flow(
     if !has_interactive_or_image {
         let mut job = LayoutJob::default();
         job.wrap.max_width = ui.available_width().max(80.0);
-        append_spans_to_layout_job(&mut job, spans, font_size, base_color, force_bold, ctx.theme);
+        append_spans_to_layout_job(
+            &mut job,
+            spans,
+            font_size,
+            base_color,
+            force_bold,
+            ctx.theme,
+        );
         ui.label(job);
         return;
     }
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
         for span in spans {
             match span {
                 InlineSpan::Link { label, url, title } => {
                     let lbl = spans_plain_label(label);
-                    let display = if lbl.is_empty() { url.as_str() } else { lbl.as_str() };
-                    let mut rt = RichText::new(display)
-                        .size(font_size)
+                    let display = if lbl.is_empty() {
+                        url.as_str()
+                    } else {
+                        lbl.as_str()
+                    };
+                    let rt = RichText::new(display)
+                        .font(proportional_font(font_size, force_bold))
                         .color(ctx.theme.link_color)
                         .underline();
-                    if force_bold {
-                        rt = rt.strong();
-                    }
                     let resp = ui.add(egui::Label::new(rt).sense(Sense::click()));
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -791,7 +913,7 @@ fn render_inline_spans_flow(
                         .add(
                             egui::Label::new(
                                 RichText::new(format!("[{number}]"))
-                                    .size(font_size * 0.78)
+                                    .font(proportional_font(font_size * 0.78, true))
                                     .color(ctx.theme.link_color)
                                     .raised(),
                             )
@@ -837,7 +959,6 @@ fn render_inline_image(
     font_size: f32,
     ctx: &PreviewRenderCtx<'_>,
 ) {
-    // Resolve local file paths relative to the saved document's directory
     let resolved_local = if !url.starts_with("http://")
         && !url.starts_with("https://")
         && !url.starts_with("file://")
@@ -855,31 +976,31 @@ fn render_inline_image(
         None
     };
 
-    if let Some(local_path) = resolved_local {
-        if let Ok(bytes) = std::fs::read(&local_path) {
-            let uri = format!("bytes://{}", local_path.to_string_lossy().replace('\\', "/"));
-            let max_w = ui.available_width().max(120.0);
-            let mut img = egui::Image::from_bytes(uri, bytes).max_width(max_w);
-            img = img.corner_radius(4.0);
-            let resp = ui.add(img);
-            if !title.is_empty() {
-                resp.on_hover_text(title);
-            }
-            return;
+    if let Some(local_path) = resolved_local
+        && let Ok(bytes) = std::fs::read(&local_path)
+    {
+        let uri = format!("bytes://{}", local_path.to_string_lossy().replace('\\', "/"));
+        let max_w = ui.available_width().max(120.0);
+        let img = egui::Image::from_bytes(uri, bytes)
+            .max_width(max_w)
+            .corner_radius(6.0);
+        let resp = ui.add(img);
+        if !title.is_empty() {
+            resp.on_hover_text(title);
         }
+        return;
     }
 
-    // Clean badge representation for remote URLs or missing local files
     Frame::NONE
         .fill(ctx.theme.pre_bg)
         .stroke(Stroke::new(1.0_f32, ctx.theme.pre_border))
-        .corner_radius(4.0)
-        .inner_margin(Margin::symmetric(8, 4))
+        .corner_radius(6.0)
+        .inner_margin(Margin::symmetric(10, 5))
         .show(ui, |ui| {
             let label = if alt.is_empty() { url } else { alt };
             ui.label(
-                RichText::new(format!("🖼 {label}"))
-                    .size(font_size * 0.9)
+                RichText::new(format!("[Image: {label}]"))
+                    .font(proportional_font(font_size * 0.88, false))
                     .color(ctx.theme.blockquote_fg),
             )
             .on_hover_text(url);
@@ -894,6 +1015,12 @@ fn append_spans_to_layout_job(
     force_bold: bool,
     theme: &PreviewTheme,
 ) {
+    let line_h = Some(if force_bold {
+        font_size * 1.32
+    } else {
+        font_size * 1.54
+    });
+
     for span in spans {
         match span {
             InlineSpan::Text {
@@ -912,28 +1039,20 @@ fn append_spans_to_layout_job(
                     font_size
                 };
                 let is_bold = force_bold || *bold;
-                let mut fg = if *highlight {
+                let fg = if *highlight {
                     theme.mark_fg
-                } else if is_bold {
-                    theme.heading_color
+                } else if force_bold {
+                    base_color
+                } else if *bold {
+                    theme.strong_color
                 } else {
                     base_color
                 };
-                if is_bold && !*highlight {
-                    fg = blend_color(
-                        fg,
-                        if theme.is_dark() {
-                            Color32::WHITE
-                        } else {
-                            Color32::BLACK
-                        },
-                        0.12,
-                    );
-                }
                 let mut fmt = TextFormat {
-                    font_id: FontId::new(sz, FontFamily::Proportional),
+                    font_id: proportional_font(sz, is_bold),
                     color: fg,
                     italics: *italic,
+                    line_height: line_h,
                     valign: if *superscript { Align::TOP } else { Align::BOTTOM },
                     ..Default::default()
                 };
@@ -941,10 +1060,10 @@ fn append_spans_to_layout_job(
                     fmt.background = theme.mark_bg;
                 }
                 if *underline {
-                    fmt.underline = Stroke::new(1.0_f32, fg);
+                    fmt.underline = Stroke::new(1.1_f32, fg);
                 }
                 if *strikethrough {
-                    fmt.strikethrough = Stroke::new(1.0_f32, fg);
+                    fmt.strikethrough = Stroke::new(1.2_f32, fg);
                 }
                 if *quote {
                     job.append("“", 0.0, fmt.clone());
@@ -956,47 +1075,53 @@ fn append_spans_to_layout_job(
             }
             InlineSpan::Code(code) => {
                 let mut fmt = TextFormat::simple(
-                    FontId::new(font_size * 0.9, FontFamily::Monospace),
+                    monospace_font(font_size * 0.88, false),
                     theme.code_fg,
                 );
                 fmt.background = theme.code_bg;
+                fmt.line_height = line_h;
                 job.append(&format!(" {code} "), 0.0, fmt);
             }
             InlineSpan::MathInline(expr) => {
                 let mut fmt = TextFormat::simple(
-                    FontId::new(font_size * 0.98, FontFamily::Proportional),
-                    theme.heading_color,
+                    proportional_font(font_size * 0.98, false),
+                    theme.strong_color,
                 );
-                fmt.italics = true;
-                fmt.background = blend_color(theme.background, theme.pre_bg, 0.65);
+                fmt.background = blend_color(theme.background, theme.pre_bg, 0.72);
+                fmt.line_height = line_h;
                 job.append(&format!(" {} ", format_tex_math(expr)), 0.0, fmt);
             }
             InlineSpan::LineBreak => {
-                job.append(
-                    "\n",
-                    0.0,
-                    TextFormat::simple(FontId::new(font_size, FontFamily::Proportional), base_color),
-                );
+                let mut fmt =
+                    TextFormat::simple(proportional_font(font_size, force_bold), base_color);
+                fmt.line_height = line_h;
+                job.append("\n", 0.0, fmt);
             }
             InlineSpan::Link { label, .. } => {
-                append_spans_to_layout_job(job, label, font_size, theme.link_color, force_bold, theme);
+                append_spans_to_layout_job(
+                    job,
+                    label,
+                    font_size,
+                    theme.link_color,
+                    force_bold,
+                    theme,
+                );
             }
             InlineSpan::Image { alt, .. } => {
-                job.append(
-                    &format!("[{alt}]"),
-                    0.0,
-                    TextFormat::simple(
-                        FontId::new(font_size, FontFamily::Proportional),
-                        theme.blockquote_fg,
-                    ),
+                let mut fmt = TextFormat::simple(
+                    proportional_font(font_size, false),
+                    theme.blockquote_fg,
                 );
+                fmt.line_height = line_h;
+                job.append(&format!("[Image: {alt}]"), 0.0, fmt);
             }
             InlineSpan::FootnoteRef { number, .. } => {
                 let mut fmt = TextFormat::simple(
-                    FontId::new(font_size * 0.75, FontFamily::Proportional),
+                    proportional_font(font_size * 0.75, true),
                     theme.link_color,
                 );
                 fmt.valign = Align::TOP;
+                fmt.line_height = line_h;
                 job.append(&format!("[{number}]"), 0.0, fmt);
             }
         }

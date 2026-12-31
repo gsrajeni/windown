@@ -1,5 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use egui::{Align2, Color32, Pos2, Rect, Stroke, Ui, pos2, vec2};
+
+use crate::fonts::proportional_font;
 use crate::markdown::DiagramKind;
 use crate::syntax::escape_html;
 
@@ -276,7 +279,7 @@ fn apply_super_and_subscripts(input: &str) -> String {
                 out.push_str(&m);
             } else {
                 out.push(if is_sup { '^' } else { '_' });
-                if group.len() > 1 {
+                if group.chars().count() > 1 {
                     out.push('(');
                     out.push_str(&group);
                     out.push(')');
@@ -386,6 +389,28 @@ struct ParsedGraph {
     horizontal: bool,
     nodes: Vec<GraphNode>,
     edges: Vec<GraphEdge>,
+}
+
+/// Render a Mermaid (`flowchart`, `graph`, `sequenceDiagram`) or Graphviz (`digraph`, `graph`)
+/// diagram directly onto an `egui::Ui` canvas using crisp native vector shapes and OS fonts.
+pub fn paint_diagram_in_ui(
+    ui: &mut Ui,
+    kind: DiagramKind,
+    source: &str,
+    dark_mode: bool,
+    zoom: f32,
+) {
+    let trimmed = source.trim();
+    if kind == DiagramKind::Mermaid && trimmed.starts_with("sequenceDiagram") {
+        paint_sequence_diagram_ui(ui, trimmed, dark_mode, zoom);
+        return;
+    }
+
+    let graph = match kind {
+        DiagramKind::Mermaid => parse_mermaid_flowchart(trimmed),
+        DiagramKind::Graphviz => parse_graphviz_dot(trimmed),
+    };
+    paint_layered_graph_ui(ui, &graph, dark_mode, zoom);
 }
 
 /// Render a Mermaid (`flowchart`, `graph`, `sequenceDiagram`) or Graphviz (`digraph`, `graph`)
@@ -981,6 +1006,458 @@ fn truncate_svg_label(s: &str, max_chars: usize) -> String {
         let mut t: String = s.chars().take(max_chars.saturating_sub(1)).collect();
         t.push('…');
         t
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native GPU `egui::Painter` Vector Diagram Renderer (Infinite-DPI + OS Fonts)
+// ---------------------------------------------------------------------------
+
+fn paint_layered_graph_ui(ui: &mut Ui, graph: &ParsedGraph, dark: bool, zoom: f32) {
+    let bg = if dark {
+        Color32::from_rgb(0x1b, 0x1f, 0x27)
+    } else {
+        Color32::from_rgb(0xf8, 0xfa, 0xfc)
+    };
+    let node_fill = if dark {
+        Color32::from_rgb(0x28, 0x2f, 0x3d)
+    } else {
+        Color32::WHITE
+    };
+    let node_stroke = if dark {
+        Color32::from_rgb(0x60, 0xa5, 0xfa)
+    } else {
+        Color32::from_rgb(0x25, 0x63, 0xeb)
+    };
+    let text_color = if dark {
+        Color32::from_rgb(0xf1, 0xf5, 0xf9)
+    } else {
+        Color32::from_rgb(0x0f, 0x17, 0x2a)
+    };
+    let edge_color = if dark {
+        Color32::from_rgb(0x94, 0xa3, 0xb8)
+    } else {
+        Color32::from_rgb(0x64, 0x74, 0x8b)
+    };
+    let pill_bg = if dark {
+        Color32::from_rgb(0x1e, 0x24, 0x30)
+    } else {
+        Color32::from_rgb(0xe2, 0xe8, 0xf0)
+    };
+
+    if graph.nodes.is_empty() {
+        ui.label("Empty diagram");
+        return;
+    }
+
+    // Assign topological ranks
+    let mut in_deg: HashMap<&str, usize> = HashMap::new();
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for n in &graph.nodes {
+        in_deg.insert(&n.id, 0);
+    }
+    for e in &graph.edges {
+        adj.entry(&e.from).or_default().push(&e.to);
+        *in_deg.entry(&e.to).or_insert(0) += 1;
+    }
+
+    let mut rank: HashMap<&str, usize> = HashMap::new();
+    let mut visited: HashSet<&str> = HashSet::new();
+    let mut queue: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| in_deg.get(n.id.as_str()).copied().unwrap_or(0) == 0)
+        .map(|n| n.id.as_str())
+        .collect();
+    if queue.is_empty() {
+        queue.push(graph.nodes[0].id.as_str());
+    }
+    for &root in &queue {
+        rank.insert(root, 0);
+    }
+    let mut head = 0;
+    while head < queue.len() {
+        let u = queue[head];
+        head += 1;
+        visited.insert(u);
+        let r_u = rank.get(u).copied().unwrap_or(0);
+        if let Some(neighbors) = adj.get(u) {
+            for &v in neighbors {
+                let next_r = (r_u + 1).min(graph.nodes.len());
+                let cur_v = rank.get(v).copied().unwrap_or(0);
+                if !rank.contains_key(v) || (!visited.contains(v) && next_r > cur_v) {
+                    rank.insert(v, next_r);
+                }
+                if !visited.contains(v) && !queue.contains(&v) {
+                    queue.push(v);
+                }
+            }
+        }
+    }
+    for n in &graph.nodes {
+        rank.entry(&n.id).or_insert(0);
+    }
+
+    let mut layers: BTreeMap<usize, Vec<&GraphNode>> = BTreeMap::new();
+    for n in &graph.nodes {
+        let r = rank.get(n.id.as_str()).copied().unwrap_or(0);
+        layers.entry(r).or_default().push(n);
+    }
+
+    let num_layers = layers.len().max(1);
+    let max_per_layer = layers.values().map(Vec::len).max().unwrap_or(1).max(1);
+
+    let natural_node_w = 138.0 * zoom;
+    let natural_node_h = 42.0 * zoom;
+    let natural_gap_p = 72.0 * zoom;
+    let natural_gap_s = 26.0 * zoom;
+    let pad = 22.0 * zoom;
+
+    let (nat_w, nat_h) = if graph.horizontal {
+        (
+            pad * 2.0 + (num_layers as f32) * natural_node_w + ((num_layers - 1) as f32) * natural_gap_p,
+            pad * 2.0 + (max_per_layer as f32) * natural_node_h + ((max_per_layer - 1) as f32) * natural_gap_s,
+        )
+    } else {
+        (
+            pad * 2.0 + (max_per_layer as f32) * natural_node_w + ((max_per_layer - 1) as f32) * natural_gap_s,
+            pad * 2.0 + (num_layers as f32) * natural_node_h + ((num_layers - 1) as f32) * natural_gap_p,
+        )
+    };
+
+    let avail_w = ui.available_width().max(180.0);
+    let fit_scale = if nat_w > avail_w {
+        (avail_w / nat_w).clamp(0.55, 1.0)
+    } else {
+        1.0
+    };
+
+    let canvas_w = nat_w * fit_scale;
+    let canvas_h = nat_h * fit_scale;
+    let node_w = natural_node_w * fit_scale;
+    let node_h = natural_node_h * fit_scale;
+    let gap_p = natural_gap_p * fit_scale;
+    let gap_s = natural_gap_s * fit_scale;
+    let pad_s = pad * fit_scale;
+
+    ui.vertical_centered(|ui| {
+        let (canvas_rect, _) =
+            ui.allocate_exact_size(vec2(canvas_w, canvas_h), egui::Sense::hover());
+        let painter = ui.painter_at(canvas_rect);
+        painter.rect_filled(canvas_rect, 8.0, bg);
+
+        let origin = canvas_rect.min;
+        let mut centers: HashMap<&str, Pos2> = HashMap::new();
+        for (layer_idx, (_rk, group)) in layers.iter().enumerate() {
+            let count = group.len();
+            for (idx_in_layer, node) in group.iter().enumerate() {
+                let (cx, cy) = if graph.horizontal {
+                    let x = pad_s + (layer_idx as f32) * (node_w + gap_p) + node_w * 0.5;
+                    let total_h = (count as f32) * node_h + ((count - 1) as f32) * gap_s;
+                    let start_y = (canvas_h - total_h) * 0.5;
+                    let y = start_y + (idx_in_layer as f32) * (node_h + gap_s) + node_h * 0.5;
+                    (x, y)
+                } else {
+                    let total_w = (count as f32) * node_w + ((count - 1) as f32) * gap_s;
+                    let start_x = (canvas_w - total_w) * 0.5;
+                    let x = start_x + (idx_in_layer as f32) * (node_w + gap_s) + node_w * 0.5;
+                    let y = pad_s + (layer_idx as f32) * (node_h + gap_p) + node_h * 0.5;
+                    (x, y)
+                };
+                centers.insert(&node.id, pos2(origin.x + cx, origin.y + cy));
+            }
+        }
+
+        // Draw edges & arrowheads
+        for e in &graph.edges {
+            let Some(&p1) = centers.get(e.from.as_str()) else {
+                continue;
+            };
+            let Some(&p2) = centers.get(e.to.as_str()) else {
+                continue;
+            };
+            let (start, end) = if graph.horizontal {
+                let dir = if p2.x >= p1.x { 1.0 } else { -1.0 };
+                (
+                    pos2(p1.x + dir * node_w * 0.5, p1.y),
+                    pos2(p2.x - dir * node_w * 0.5, p2.y),
+                )
+            } else {
+                let dir = if p2.y >= p1.y { 1.0 } else { -1.0 };
+                (
+                    pos2(p1.x, p1.y + dir * node_h * 0.5),
+                    pos2(p2.x, p2.y - dir * node_h * 0.5),
+                )
+            };
+
+            draw_diagram_edge(
+                &painter,
+                start,
+                end,
+                e.directed,
+                e.dashed,
+                &e.label,
+                edge_color,
+                text_color,
+                pill_bg,
+                11.5 * zoom * fit_scale,
+            );
+        }
+
+        // Draw nodes
+        let font_sz = (13.0 * zoom * fit_scale).clamp(10.0, 22.0);
+        for node in &graph.nodes {
+            let Some(&c) = centers.get(node.id.as_str()) else {
+                continue;
+            };
+            let rect = Rect::from_center_size(c, vec2(node_w, node_h));
+            let stroke = Stroke::new(1.8_f32, node_stroke);
+            match node.shape {
+                NodeShape::Rect => {
+                    painter.rect_filled(rect, 4.0, node_fill);
+                    painter.rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
+                }
+                NodeShape::Rounded => {
+                    painter.rect_filled(rect, 12.0, node_fill);
+                    painter.rect_stroke(rect, 12.0, stroke, egui::StrokeKind::Inside);
+                }
+                NodeShape::Circle => {
+                    let r = node_h * 0.54;
+                    painter.circle_filled(c, r, node_fill);
+                    painter.circle_stroke(c, r, stroke);
+                }
+                NodeShape::Diamond => {
+                    let hw = node_w * 0.54;
+                    let hh = node_h * 0.62;
+                    let pts = vec![
+                        pos2(c.x, c.y - hh),
+                        pos2(c.x + hw, c.y),
+                        pos2(c.x, c.y + hh),
+                        pos2(c.x - hw, c.y),
+                    ];
+                    painter.add(egui::Shape::convex_polygon(pts, node_fill, stroke));
+                }
+            }
+            let lbl = truncate_svg_label(&node.label, 19);
+            painter.text(
+                c,
+                Align2::CENTER_CENTER,
+                lbl,
+                proportional_font(font_sz, true),
+                text_color,
+            );
+        }
+    });
+}
+
+fn paint_sequence_diagram_ui(ui: &mut Ui, src: &str, dark: bool, zoom: f32) {
+    let bg = if dark {
+        Color32::from_rgb(0x1b, 0x1f, 0x27)
+    } else {
+        Color32::from_rgb(0xf8, 0xfa, 0xfc)
+    };
+    let box_fill = if dark {
+        Color32::from_rgb(0x28, 0x2f, 0x3d)
+    } else {
+        Color32::WHITE
+    };
+    let box_stroke = if dark {
+        Color32::from_rgb(0x60, 0xa5, 0xfa)
+    } else {
+        Color32::from_rgb(0x25, 0x63, 0xeb)
+    };
+    let text_color = if dark {
+        Color32::from_rgb(0xf1, 0xf5, 0xf9)
+    } else {
+        Color32::from_rgb(0x0f, 0x17, 0x2a)
+    };
+    let line_color = if dark {
+        Color32::from_rgb(0x94, 0xa3, 0xb8)
+    } else {
+        Color32::from_rgb(0x64, 0x74, 0x8b)
+    };
+
+    let mut participants: Vec<(String, String)> = Vec::new();
+    let mut messages: Vec<(String, String, String, bool)> = Vec::new();
+
+    let ensure_actor = |id: &str, alias: Option<&str>, list: &mut Vec<(String, String)>| {
+        if let Some(existing) = list.iter_mut().find(|(k, _)| k == id) {
+            if let Some(a) = alias {
+                existing.1 = a.to_string();
+            }
+        } else {
+            list.push((id.to_string(), alias.unwrap_or(id).to_string()));
+        }
+    };
+
+    for raw in src.lines().skip(1) {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with("%%") {
+            continue;
+        }
+        if let Some(rest) = line
+            .strip_prefix("participant ")
+            .or_else(|| line.strip_prefix("actor "))
+        {
+            if let Some((id, alias)) = rest.split_once(" as ") {
+                ensure_actor(id.trim(), Some(alias.trim()), &mut participants);
+            } else {
+                ensure_actor(rest.trim(), None, &mut participants);
+            }
+            continue;
+        }
+        for arrow in ["-->>", "->>", "-->", "->"] {
+            if let Some(pos) = line.find(arrow) {
+                let from = line[..pos].trim();
+                let after = line[pos + arrow.len()..].trim();
+                let (to, msg) = after
+                    .split_once(':')
+                    .map_or((after, ""), |(t, m)| (t.trim(), m.trim()));
+                ensure_actor(from, None, &mut participants);
+                ensure_actor(to, None, &mut participants);
+                messages.push((
+                    from.to_string(),
+                    to.to_string(),
+                    msg.to_string(),
+                    arrow.starts_with("--"),
+                ));
+                break;
+            }
+        }
+    }
+
+    let col_w = 155.0 * zoom;
+    let pad = 22.0 * zoom;
+    let head_h = 36.0 * zoom;
+    let row_h = 44.0 * zoom;
+    let count = participants.len().max(1);
+    let nat_w = pad * 2.0 + (count as f32) * col_w;
+    let nat_h = pad * 2.0 + head_h + 20.0 * zoom + (messages.len().max(1) as f32) * row_h + 16.0 * zoom;
+    let avail_w = ui.available_width().max(180.0);
+    let fit = if nat_w > avail_w { (avail_w / nat_w).clamp(0.55, 1.0) } else { 1.0 };
+
+    ui.vertical_centered(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(nat_w * fit, nat_h * fit), egui::Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 8.0, bg);
+        let origin = rect.min;
+
+        let mut actor_x: HashMap<&str, f32> = HashMap::new();
+        for (idx, (id, label)) in participants.iter().enumerate() {
+            let cx = origin.x + (pad + (idx as f32) * col_w + col_w * 0.5) * fit;
+            actor_x.insert(id.as_str(), cx);
+            let box_rect = Rect::from_center_size(
+                pos2(cx, origin.y + (pad + head_h * 0.5) * fit),
+                vec2(112.0 * zoom * fit, head_h * fit),
+            );
+            draw_dashed_segment(
+                &painter,
+                pos2(cx, box_rect.bottom()),
+                pos2(cx, rect.bottom() - pad * fit),
+                Stroke::new(1.3_f32, line_color),
+            );
+            painter.rect_filled(box_rect, 6.0, box_fill);
+            painter.rect_stroke(box_rect, 6.0, Stroke::new(1.8_f32, box_stroke), egui::StrokeKind::Inside);
+            painter.text(
+                box_rect.center(),
+                Align2::CENTER_CENTER,
+                truncate_svg_label(label, 16),
+                proportional_font(12.5 * zoom * fit, true),
+                text_color,
+            );
+        }
+
+        for (m_idx, (from, to, msg, dashed)) in messages.iter().enumerate() {
+            let (Some(&x1), Some(&x2)) = (actor_x.get(from.as_str()), actor_x.get(to.as_str())) else {
+                continue;
+            };
+            let y = origin.y + (pad + head_h + 28.0 * zoom + (m_idx as f32) * row_h) * fit;
+            draw_diagram_edge(
+                &painter,
+                pos2(x1, y),
+                pos2(x2, y),
+                true,
+                *dashed,
+                msg,
+                line_color,
+                text_color,
+                bg,
+                11.5 * zoom * fit,
+            );
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_diagram_edge(
+    painter: &egui::Painter,
+    start: Pos2,
+    end: Pos2,
+    directed: bool,
+    dashed: bool,
+    label: &str,
+    edge_color: Color32,
+    text_color: Color32,
+    label_bg: Color32,
+    font_sz: f32,
+) {
+    let stroke = Stroke::new(1.8_f32, edge_color);
+    if dashed {
+        draw_dashed_segment(painter, start, end, stroke);
+    } else {
+        painter.line_segment([start, end], stroke);
+    }
+
+    if directed {
+        let delta = end - start;
+        let len = delta.length();
+        if len > 2.0 {
+            let dir = delta / len;
+            let perp = vec2(-dir.y, dir.x);
+            let arrow_len = 8.5;
+            let arrow_w = 4.2;
+            let tip = end;
+            let left = tip - dir * arrow_len + perp * arrow_w;
+            let right = tip - dir * arrow_len - perp * arrow_w;
+            painter.add(egui::Shape::convex_polygon(
+                vec![tip, left, right],
+                edge_color,
+                Stroke::NONE,
+            ));
+        }
+    }
+
+    if !label.is_empty() {
+        let mid = pos2((start.x + end.x) * 0.5, (start.y + end.y) * 0.5 - 8.0);
+        let galley = painter.layout_no_wrap(
+            label.to_string(),
+            proportional_font(font_sz.clamp(9.5, 16.0), false),
+            text_color,
+        );
+        let pill = Rect::from_center_size(mid, galley.size() + vec2(8.0, 3.0));
+        painter.rect_filled(pill, 4.0, label_bg);
+        painter.galley(
+            pos2(mid.x - galley.size().x * 0.5, mid.y - galley.size().y * 0.5),
+            galley,
+            text_color,
+        );
+    }
+}
+
+fn draw_dashed_segment(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
+    let delta = b - a;
+    let total = delta.length();
+    if total < 1.0 {
+        return;
+    }
+    let dir = delta / total;
+    let dash = 5.5_f32;
+    let gap = 4.0_f32;
+    let mut t = 0.0;
+    while t < total {
+        let t_end = (t + dash).min(total);
+        painter.line_segment([a + dir * t, a + dir * t_end], stroke);
+        t += dash + gap;
     }
 }
 

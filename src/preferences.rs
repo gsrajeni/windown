@@ -174,10 +174,10 @@ impl Default for Preferences {
 
             editor_base_font_name: default_monospace_font_name(),
             editor_base_font_size: 14.0,
-            editor_style_name: "Tomorrow+".to_string(),
-            editor_horizontal_inset: 15.0,
-            editor_vertical_inset: 30.0,
-            editor_line_spacing: 3.0,
+            editor_style_name: "Mou Fresh Air+".to_string(),
+            editor_horizontal_inset: 22.0,
+            editor_vertical_inset: 24.0,
+            editor_line_spacing: 4.0,
             editor_width_limited: false,
             editor_maximum_width: 1000.0,
             editor_scrolls_past_end: true,
@@ -198,7 +198,7 @@ impl Default for Preferences {
             html_mathjax: true,
             html_mathjax_inline_dollar: false,
             html_syntax_highlighting: true,
-            html_highlighting_theme_name: "InspiredGitHub".to_string(),
+            html_highlighting_theme_name: String::new(),
             html_line_numbers: false,
             html_code_block_accessory: CodeBlockAccessory::LanguageName,
             html_mermaid: true,
@@ -225,7 +225,9 @@ impl Preferences {
     pub fn load_or_init(paths: &AppPaths) -> (Self, bool) {
         let mut prefs = fs::read_to_string(&paths.preferences_file)
             .ok()
-            .and_then(|json| serde_json::from_str::<Self>(&json).ok())
+            .and_then(|json| {
+                serde_json::from_str::<Self>(json.trim_start_matches('\u{feff}')).ok()
+            })
             .unwrap_or_default();
 
         let is_first_launch = prefs.first_version_installed.is_none();

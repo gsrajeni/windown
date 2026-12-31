@@ -101,9 +101,16 @@ pub fn highlight_code_lines(
             if clean.is_empty() {
                 continue;
             }
+            let mut fg =
+                Color32::from_rgb(style.foreground.r, style.foreground.g, style.foreground.b);
+            // Ensure dark-colored punctuation tokens remain readable if a light syntect theme
+            // is paired with a dark preview CSS stylesheet.
+            if prefer_dark && crate::theme::color_luminance(fg) < 0.25 {
+                fg = Color32::from_rgb(0xd8, 0xe0, 0xed);
+            }
             spans.push(HighlightedSpan {
                 text: clean.to_string(),
-                fg: Color32::from_rgb(style.foreground.r, style.foreground.g, style.foreground.b),
+                fg,
                 bold: style.font_style.contains(FontStyle::BOLD),
                 italic: style.font_style.contains(FontStyle::ITALIC),
             });

@@ -165,6 +165,8 @@ pub struct PreviewTheme {
     pub background: Color32,
     pub text_color: Color32,
     pub heading_color: Color32,
+    pub heading_colors: [Color32; 6],
+    pub strong_color: Color32,
     pub heading_sizes: [f32; 6],
     pub base_font_size: f32,
     pub link_color: Color32,
@@ -184,12 +186,22 @@ pub struct PreviewTheme {
 
 impl Default for PreviewTheme {
     fn default() -> Self {
+        let h_col = Color32::from_rgb(0x11, 0x18, 0x27);
         Self {
             name: "GitHub2".to_string(),
             background: Color32::WHITE,
-            text_color: Color32::from_rgb(0x33, 0x33, 0x33),
-            heading_color: Color32::from_rgb(0x11, 0x11, 0x11),
-            heading_sizes: [30.0, 24.0, 19.0, 16.0, 14.5, 13.5],
+            text_color: Color32::from_rgb(0x24, 0x29, 0x2f),
+            heading_color: h_col,
+            heading_colors: [
+                h_col,
+                h_col,
+                h_col,
+                h_col,
+                h_col,
+                Color32::from_rgb(0x57, 0x60, 0x6a),
+            ],
+            strong_color: Color32::from_rgb(0x0f, 0x17, 0x2a),
+            heading_sizes: [29.0, 23.0, 18.5, 16.0, 14.5, 13.5],
             base_font_size: 15.0,
             link_color: Color32::from_rgb(0x41, 0x83, 0xc4),
             code_fg: Color32::from_rgb(0x33, 0x33, 0x33),
@@ -226,7 +238,7 @@ impl PreviewTheme {
         let cleaned = CSS_COMMENT_RE.replace_all(css, "");
         let mut saw_code_bg = false;
         let mut saw_pre_bg = false;
-        let mut saw_heading_color = false;
+        let mut saw_heading_color = [false; 6];
 
         for caps in CSS_RULE_RE.captures_iter(&cleaned) {
             let selectors_raw = caps[1].trim();
@@ -266,8 +278,8 @@ impl PreviewTheme {
                         let idx = (sel.as_bytes()[1] - b'1') as usize;
                         if let Some(c) = props.get("color").and_then(|v| parse_hex_or_css_color(v))
                         {
-                            theme.heading_color = c;
-                            saw_heading_color = true;
+                            theme.heading_colors[idx] = c;
+                            saw_heading_color[idx] = true;
                         }
                         if let Some(sz) = props.get("font-size").and_then(|v| {
                             parse_px_or_em_number(v, theme.base_font_size)
@@ -346,9 +358,22 @@ impl PreviewTheme {
         // Derive harmonious dark/light defaults for properties omitted by minimal stylesheets
         // (such as Solarized Dark/Light where some elements inherit body color).
         let dark = color_luminance(theme.background) < 0.45;
-        if !saw_heading_color {
-            theme.heading_color = theme.text_color;
+        let default_h = if dark {
+            blend_color(theme.text_color, Color32::WHITE, 0.35)
+        } else {
+            blend_color(theme.text_color, Color32::BLACK, 0.45)
+        };
+        for i in 0..6 {
+            if !saw_heading_color[i] {
+                theme.heading_colors[i] = if i == 5 {
+                    blend_color(default_h, theme.background, 0.30)
+                } else {
+                    default_h
+                };
+            }
         }
+        theme.heading_color = theme.heading_colors[0];
+        theme.strong_color = default_h;
         if !saw_pre_bg {
             theme.pre_bg = blend_color(
                 theme.background,

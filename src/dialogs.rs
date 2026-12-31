@@ -1,6 +1,8 @@
-use egui::{Color32, ComboBox, Context, RichText, ScrollArea, Ui, Window};
+use egui::{Color32, ComboBox, Context, Frame, Margin, RichText, ScrollArea, Stroke, Ui, Window};
 
 use crate::cli::ShellUtilityStatus;
+use crate::fonts::proportional_font;
+use crate::icons::{VectorIcon, paint_vector_icon};
 use crate::markdown::HtmlExportOptions;
 use crate::preferences::{AppPaths, CodeBlockAccessory, Preferences, UnorderedListMarker};
 use crate::syntax::available_highlighting_themes;
@@ -67,22 +69,22 @@ pub fn show_preferences_window(
         .open(&mut open)
         .resizable(true)
         .collapsible(false)
-        .default_width(590.0)
-        .min_width(520.0)
+        .default_width(620.0)
+        .min_width(540.0)
         .show(ctx, |ui| {
-            // Top segmented tab bar matching MacDown's MASPreferences toolbar
+            ui.add_space(2.0);
+            // Modern segmented tab bar with crisp vector icons (zero tofu boxes)
             ui.horizontal(|ui| {
-                for (tab, label) in [
-                    (PreferencesTab::General, "⚙ General"),
-                    (PreferencesTab::Markdown, "M↓ Markdown"),
-                    (PreferencesTab::Editor, "✎ Editor"),
-                    (PreferencesTab::Rendering, "👁 Rendering"),
-                    (PreferencesTab::Terminal, ">_ Terminal"),
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (tab, icon, label) in [
+                    (PreferencesTab::General, VectorIcon::SettingsGear, "General"),
+                    (PreferencesTab::Markdown, VectorIcon::Outline, "Markdown"),
+                    (PreferencesTab::Editor, VectorIcon::EditorPen, "Editor"),
+                    (PreferencesTab::Rendering, VectorIcon::PreviewEye, "Rendering"),
+                    (PreferencesTab::Terminal, VectorIcon::TerminalPrompt, "Terminal"),
                 ] {
-                    if ui
-                        .selectable_label(state.active_tab == tab, RichText::new(label).strong())
-                        .clicked()
-                    {
+                    let selected = state.active_tab == tab;
+                    if pref_tab_button(ui, icon, label, selected) {
                         state.active_tab = tab;
                         if tab == PreferencesTab::Terminal {
                             state.shell_status = ShellUtilityStatus::detect();
@@ -90,30 +92,36 @@ pub fn show_preferences_window(
                     }
                 }
             });
+            ui.add_space(4.0);
             ui.separator();
+            ui.add_space(6.0);
 
-            ScrollArea::vertical()
-                .max_height(460.0)
-                .show(ui, |ui| match state.active_tab {
-                    PreferencesTab::General => show_general_tab(ui, prefs),
-                    PreferencesTab::Markdown => show_markdown_tab(ui, prefs),
-                    PreferencesTab::Editor => {
-                        if show_editor_tab(ui, prefs, &state.available_themes, paths) {
-                            request_reload = true;
-                        }
-                    }
-                    PreferencesTab::Rendering => {
-                        if show_rendering_tab(
-                            ui,
-                            prefs,
-                            &state.available_styles,
-                            &state.available_code_themes,
-                            paths,
-                        ) {
-                            request_reload = true;
-                        }
-                    }
-                    PreferencesTab::Terminal => show_terminal_tab(ui, state),
+            Frame::NONE
+                .inner_margin(Margin::symmetric(6, 4))
+                .show(ui, |ui| {
+                    ScrollArea::vertical()
+                        .max_height(460.0)
+                        .show(ui, |ui| match state.active_tab {
+                            PreferencesTab::General => show_general_tab(ui, prefs),
+                            PreferencesTab::Markdown => show_markdown_tab(ui, prefs),
+                            PreferencesTab::Editor => {
+                                if show_editor_tab(ui, prefs, &state.available_themes, paths) {
+                                    request_reload = true;
+                                }
+                            }
+                            PreferencesTab::Rendering => {
+                                if show_rendering_tab(
+                                    ui,
+                                    prefs,
+                                    &state.available_styles,
+                                    &state.available_code_themes,
+                                    paths,
+                                ) {
+                                    request_reload = true;
+                                }
+                            }
+                            PreferencesTab::Terminal => show_terminal_tab(ui, state),
+                        });
                 });
         });
 
@@ -127,6 +135,66 @@ pub fn show_preferences_window(
         let _ = prefs.save(paths);
     }
     changed
+}
+
+fn pref_tab_button(ui: &mut Ui, icon: VectorIcon, label: &str, selected: bool) -> bool {
+    let icon_sz = 14.0;
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        proportional_font(13.0, selected),
+        ui.visuals().text_color(),
+    );
+    let desired = egui::vec2(icon_sz + galley.size().x + 25.0, 30.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let accent = Color32::from_rgb(0x25, 0x63, 0xeb);
+        if selected {
+            let fill = if ui.visuals().dark_mode {
+                Color32::from_rgba_unmultiplied(0x3b, 0x82, 0xf6, 0x35)
+            } else {
+                Color32::from_rgba_unmultiplied(0x25, 0x63, 0xeb, 0x18)
+            };
+            ui.painter().rect_filled(rect, 6.0, fill);
+            ui.painter().rect_stroke(
+                rect,
+                6.0,
+                Stroke::new(1.0_f32, accent),
+                egui::StrokeKind::Inside,
+            );
+        } else if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, 6.0, ui.visuals().widgets.hovered.bg_fill);
+        }
+
+        let fg = if selected {
+            if ui.visuals().dark_mode {
+                Color32::from_rgb(0x93, 0xc5, 0xfd)
+            } else {
+                accent
+            }
+        } else {
+            ui.visuals().text_color()
+        };
+
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 9.0, rect.center().y - icon_sz * 0.5),
+            egui::Vec2::splat(icon_sz),
+        );
+        paint_vector_icon(ui.painter(), icon_rect, icon, fg);
+        ui.painter().text(
+            egui::pos2(icon_rect.right() + 6.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            proportional_font(13.0, selected),
+            fg,
+        );
+    }
+
+    resp.clicked()
 }
 
 fn show_general_tab(ui: &mut Ui, prefs: &mut Preferences) {
@@ -193,7 +261,7 @@ fn show_markdown_tab(ui: &mut Ui, prefs: &mut Preferences) {
         cols[0].checkbox(&mut prefs.extension_intra_emphasis, "Intra-word emphasis (A*maz*ing)");
         cols[0].checkbox(&mut prefs.extension_strikethrough, "Strikethrough (~~text~~)");
         cols[0].checkbox(&mut prefs.extension_underline, "Underline (_text_)");
-        cols[0].checkbox(&mut prefs.extension_quote, "Quote (\"text\" → <q>)");
+        cols[0].checkbox(&mut prefs.extension_quote, "Quote (\"text\" -> <q>)");
 
         cols[1].checkbox(&mut prefs.extension_highlight, "Highlight (==text==)");
         cols[1].checkbox(&mut prefs.extension_superscript, "Superscript (hoge^(fuga))");
@@ -478,19 +546,19 @@ fn show_terminal_tab(ui: &mut Ui, state: &mut PreferencesWindowState) {
     let installed = state.shell_status.installed_path.is_some();
     ui.horizontal(|ui| {
         let dot_color = if installed {
-            Color32::from_rgb(0x5b, 0xa8, 0x31)
+            Color32::from_rgb(0x22, 0xc5, 0x5e)
         } else {
-            Color32::from_rgb(0xe5, 0x3b, 0x35)
+            Color32::from_rgb(0xef, 0x44, 0x44)
         };
-        ui.label(RichText::new("●").size(18.0).color(dot_color));
+        let (dot_rect, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot_rect.center(), 5.0, dot_color);
         ui.label(
             RichText::new(if installed {
                 "Shell utility installed"
             } else {
                 "Shell utility not installed"
             })
-            .strong()
-            .size(15.0),
+            .font(proportional_font(14.5, true)),
         );
     });
 

@@ -1,6 +1,7 @@
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, FontFamily, FontId, Stroke};
+use egui::{Color32, Stroke};
 
+use crate::fonts::monospace_font;
 use crate::preferences::Preferences;
 use crate::theme::{EditorTheme, TokenStyle, blend_color};
 
@@ -813,6 +814,7 @@ pub fn build_markdown_layout_job(
             tok_style,
             theme,
             base_size,
+            prefs.editor_line_spacing,
             &search_ranges,
         );
     }
@@ -820,6 +822,7 @@ pub fn build_markdown_layout_job(
     job
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_segment_with_search_highlights(
     job: &mut LayoutJob,
     full_text: &str,
@@ -827,6 +830,7 @@ fn append_segment_with_search_highlights(
     tok: TokenStyle,
     theme: &EditorTheme,
     base_size: f32,
+    line_spacing: f32,
     search_ranges: &[std::ops::Range<usize>],
 ) {
     let mut cursor = range.start;
@@ -843,7 +847,7 @@ fn append_segment_with_search_highlights(
             job.append(
                 &full_text[cursor..hl_start],
                 0.0,
-                token_to_text_format(tok, theme, base_size, None),
+                token_to_text_format(tok, theme, base_size, line_spacing, None),
             );
         }
         if hl_start < hl_end {
@@ -855,7 +859,7 @@ fn append_segment_with_search_highlights(
             job.append(
                 &full_text[hl_start..hl_end],
                 0.0,
-                token_to_text_format(tok, theme, base_size, Some(match_bg)),
+                token_to_text_format(tok, theme, base_size, line_spacing, Some(match_bg)),
             );
         }
         cursor = hl_end;
@@ -864,7 +868,7 @@ fn append_segment_with_search_highlights(
         job.append(
             &full_text[cursor..range.end],
             0.0,
-            token_to_text_format(tok, theme, base_size, None),
+            token_to_text_format(tok, theme, base_size, line_spacing, None),
         );
     }
 }
@@ -873,6 +877,7 @@ fn token_to_text_format(
     tok: TokenStyle,
     theme: &EditorTheme,
     base_size: f32,
+    line_spacing: f32,
     override_bg: Option<Color32>,
 ) -> TextFormat {
     let size = tok
@@ -881,18 +886,18 @@ fn token_to_text_format(
         .unwrap_or(base_size);
     let mut fg = theme.effective_foreground(tok);
     if tok.bold && tok.foreground.is_none() {
-        // Slightly boost contrast for bold tokens in monochrome themes
         fg = blend_color(
             fg,
             if theme.is_dark() { Color32::WHITE } else { Color32::BLACK },
-            0.15,
+            0.22,
         );
     }
 
     let mut fmt = TextFormat {
-        font_id: FontId::new(size, FontFamily::Monospace),
+        font_id: monospace_font(size, tok.bold),
         color: fg,
         italics: tok.italic,
+        line_height: Some((size * 1.38 + line_spacing).max(size + 2.0)),
         ..Default::default()
     };
     if let Some(bg) = override_bg.or(tok.background) {
