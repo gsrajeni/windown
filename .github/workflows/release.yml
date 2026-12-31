@@ -126,14 +126,16 @@ jobs:
           files: dist/WinDown-${{ steps.ver.outputs.version }}-x86_64-linux.tar.gz
 
   build-macos:
-    name: Build macOS Release Archive
+    name: Build macOS Universal DMG & Archive
     runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
+      - name: Install Rust toolchain (arm64 + x86_64)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
@@ -147,19 +149,115 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Run tests & build release binary
+      - name: Run tests & build Universal release binaries
         run: |
           cargo test --all-targets
-          cargo build --release
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
 
-      - name: Package macOS tar.gz
+      - name: Package macOS Universal WinDown.app, DMG, and tar.gz
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          mkdir -p dist/macos-stage
-          cp target/release/windown LICENSE README.md dist/macos-stage/
-          tar -czf "dist/WinDown-${{ steps.ver.outputs.version }}-aarch64-macos.tar.gz" -C dist/macos-stage .
+          set -euo pipefail
+          mkdir -p dist/WinDown.app/Contents/MacOS dist/WinDown.app/Contents/Resources
 
-      - name: Upload macOS archive to GitHub Release
+          # Combine arm64 + x86_64 into a Universal binary
+          lipo -create \
+            target/aarch64-apple-darwin/release/windown \
+            target/x86_64-apple-darwin/release/windown \
+            -output dist/WinDown.app/Contents/MacOS/WinDown
+          chmod +x dist/WinDown.app/Contents/MacOS/WinDown
+
+          # Build AppIcon.icns from installer/windows/windown.ico
+          TMP_ICON_DIR=$(mktemp -d)
+          ICONSET="$TMP_ICON_DIR/AppIcon.iconset"
+          mkdir -p "$ICONSET"
+          sips -s format png installer/windows/windown.ico --out "$TMP_ICON_DIR/base.png" >/dev/null
+          sips -z 16 16     "$TMP_ICON_DIR/base.png" --out "$ICONSET/icon_16x16.png" >/dev/null
+          sips -z 32 32     "$TMP_ICON_DIR/base.png" --out "$ICONSET/icon_16x16@2x.png" >/dev/null
+          sips -z 32 32     "$TMP_ICON_DIR/base.png" --out "$ICONSET/icon_32x32.png" >/dev/null
+          sips -z 64 64     "$TMP_ICON_DIR/base.png" --out "$ICONSET/icon_32x32@2x.png" >/dev/null
+          sips -z 128 128   "$TMP_ICON_DIR/base.png" --out "$ICONSET/icon_128x128.png" >/dev/null
+          sips -z 256 256   "$TMP_ICON_DIR/base.png" --out "$ICONSET/icon_128x128@2x.png" >/dev/null
+          sips -z 256 256   "$TMP_ICON_DIR/base.png" --out "$ICONSET/icon_256x256.png" >/dev/null
+          sips -z 512 512   "$TMP_ICON_DIR/base.png" --out "$ICONSET/icon_256x256@2x.png" >/dev/null
+          sips -z 512 512   "$TMP_ICON_DIR/base.png" --out "$ICONSET/icon_512x512.png" >/dev/null
+          sips -z 1024 1024 "$TMP_ICON_DIR/base.png" --out "$ICONSET/icon_512x512@2x.png" >/dev/null
+          iconutil -c icns "$ICONSET" -o dist/WinDown.app/Contents/Resources/AppIcon.icns
+          rm -rf "$TMP_ICON_DIR"
+
+          # Write Info.plist with Markdown file associations
+          cat > dist/WinDown.app/Contents/Info.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleName</key>
+              <string>WinDown</string>
+              <key>CFBundleDisplayName</key>
+              <string>WinDown</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.gsrajeni.windown</string>
+              <key>CFBundleVersion</key>
+              <string>${VERSION}</string>
+              <key>CFBundleShortVersionString</key>
+              <string>${VERSION}</string>
+              <key>CFBundleExecutable</key>
+              <string>WinDown</string>
+              <key>CFBundleIconFile</key>
+              <string>AppIcon</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>NSHighResolutionCapable</key>
+              <true/>
+              <key>LSMinimumSystemVersion</key>
+              <string>12.0</string>
+              <key>CFBundleDocumentTypes</key>
+              <array>
+                  <dict>
+                      <key>CFBundleTypeName</key>
+                      <string>Markdown Document</string>
+                      <key>CFBundleTypeRole</key>
+                      <string>Editor</string>
+                      <key>LSHandlerRank</key>
+                      <string>Alternate</string>
+                      <key>CFBundleTypeExtensions</key>
+                      <array>
+                          <string>md</string>
+                          <string>markdown</string>
+                          <string>mdown</string>
+                          <string>mkd</string>
+                      </array>
+                      <key>LSItemContentTypes</key>
+                      <array>
+                          <string>net.daringfireball.markdown</string>
+                      </array>
+                  </dict>
+              </array>
+          </dict>
+          </plist>
+          EOF
+
+          codesign --force --deep --sign - dist/WinDown.app
+          codesign --verify --deep --strict dist/WinDown.app
+
+          # Create drag-to-Applications DMG
+          DMG_STAGE=$(mktemp -d)
+          cp -R dist/WinDown.app "$DMG_STAGE/WinDown.app"
+          ln -s /Applications "$DMG_STAGE/Applications"
+          hdiutil create -volname "WinDown ${VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "dist/WinDown-${VERSION}-macos-universal.dmg"
+          rm -rf "$DMG_STAGE"
+
+          # Also package standalone arm64 CLI tar.gz
+          mkdir -p dist/macos-stage
+          cp target/aarch64-apple-darwin/release/windown LICENSE README.md dist/macos-stage/
+          tar -czf "dist/WinDown-${VERSION}-aarch64-macos.tar.gz" -C dist/macos-stage .
+
+      - name: Upload macOS assets to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          files: dist/WinDown-${{ steps.ver.outputs.version }}-aarch64-macos.tar.gz
+          files: |
+            dist/WinDown-${{ steps.ver.outputs.version }}-macos-universal.dmg
+            dist/WinDown-${{ steps.ver.outputs.version }}-aarch64-macos.tar.gz

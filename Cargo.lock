@@ -2410,6 +2410,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.3",
+ "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -4462,7 +4464,7 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "windown"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -4471,6 +4473,8 @@ dependencies = [
  "egui",
  "egui_extras",
  "image",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "open",
  "printpdf",
  "pulldown-cmark",

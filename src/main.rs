@@ -108,6 +108,10 @@ fn main() {
                 ..Default::default()
             };
 
+            // Register macOS Apple Event handlers (`odoc` / `GURL`) before the AppKit run loop
+            // starts so cold-launch Finder "Open With" and double-click events are captured.
+            windown::macos_open::install_handlers();
+
             if let Err(err) = eframe::run_native(
                 "WinDown",
                 native_options,

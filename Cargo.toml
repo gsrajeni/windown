@@ -1,6 +1,6 @@
 [package]
 name = "windown"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "A fast, lightweight, 100% pure-Rust cross-platform Markdown editor ported from MacDown for Windows, Linux, and macOS."
 license = "MIT"
@@ -29,6 +29,18 @@ rfd = "0.15"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 syntect = { version = "5.2", default-features = false, features = ["default-fancy"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = [
+    "NSAppleEventDescriptor",
+    "NSAppleEventManager",
+    "NSArray",
+    "NSNotification",
+    "NSObject",
+    "NSString",
+    "NSURL",
+] }
 
 [target.'cfg(windows)'.build-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }

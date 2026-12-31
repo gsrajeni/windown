@@ -78,6 +78,8 @@ impl WinDownApp {
     ) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         install_system_fonts(&cc.egui_ctx);
+        crate::macos_open::set_egui_context(cc.egui_ctx.clone());
+        crate::macos_open::install_handlers();
 
         let paths = AppPaths::resolve();
         let _ = paths.ensure_provisioned();
@@ -128,7 +130,10 @@ impl WinDownApp {
             app.tabs.push(DocumentTab::new_untitled(id, piped, &prefs));
         }
 
-        for target in initial_targets {
+        let mut all_targets = initial_targets;
+        all_targets.extend(crate::macos_open::drain_pending_targets());
+
+        for target in all_targets {
             let id = app.alloc_doc_id();
             match DocumentTab::open_from_path(id, target.path.clone(), &prefs) {
                 Ok(mut tab) => {
@@ -2112,6 +2117,20 @@ impl eframe::App for WinDownApp {
             }
         }
         self.hovered_link_url = None;
+
+        // Handle macOS Apple Event file/URL open requests (Finder "Open With", double-click, Dock drop)
+        let pending_os_targets = crate::macos_open::drain_pending_targets();
+        if !pending_os_targets.is_empty() {
+            for target in pending_os_targets {
+                self.open_path_in_tab(target.path);
+                if let Some(line) = target.line
+                    && let Some(tab) = self.tabs.get_mut(self.active_tab)
+                {
+                    tab.jump_to_line_col(line, target.column.unwrap_or(1));
+                }
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
 
         // Handle OS drag-and-drop file opening
         let dropped: Vec<PathBuf> = ctx.input(|i| {

@@ -73,6 +73,8 @@ where
                     targets.push(target);
                 }
             }
+            // macOS LaunchServices sometimes passes `-psn_0_...` to GUI bundles.
+            other if other.starts_with("-psn_") => {}
             other if other.starts_with('-') => {
                 return Err(format!(
                     "Unknown option '{other}'. Run 'windown --help' for usage."
@@ -335,6 +337,14 @@ mod tests {
             CliAction::ExportHtml {
                 input: PathBuf::from("a.md"),
                 output: PathBuf::from("a.html"),
+            }
+        );
+
+        assert_eq!(
+            parse_cli_args(["windown", "-psn_0_123456"], false).unwrap(),
+            CliAction::LaunchApp {
+                targets: vec![],
+                piped_stdin: None,
             }
         );
 

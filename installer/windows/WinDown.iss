@@ -5,7 +5,7 @@
 
 #define MyAppName "WinDown"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.0.1"
 #endif
 #define MyAppPublisher "Gourango Sutradhar"
 #define MyAppURL "https://github.com/gsrajeni/windown"

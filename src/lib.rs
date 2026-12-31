@@ -7,6 +7,7 @@ pub mod document;
 pub mod editor;
 pub mod fonts;
 pub mod icons;
+pub mod macos_open;
 pub mod markdown;
 pub mod pdf;
 pub mod plugins;

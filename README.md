@@ -32,17 +32,17 @@ Grab the latest prebuilt release from the **[Releases page](https://github.com/g
 
 | Platform | Download | Notes |
 |:---|:---|:---|
-| **Windows (Installer)** | [**`WinDown-1.0.0-x64-Setup.exe`**](https://github.com/gsrajeni/windown/releases/download/v1.0.0/WinDown-1.0.0-x64-Setup.exe) | Recommended · Guided wizard, Installed Apps entry, Start Menu, `.md` associations, optional `PATH` |
-| **Windows (Portable)** | [**`WinDown-1.0.0-x64-portable.zip`**](https://github.com/gsrajeni/windown/releases/download/v1.0.0/WinDown-1.0.0-x64-portable.zip) | Standalone executable, no installation required |
-| **macOS (Universal)** | [**`WinDown-1.0.0-macos-universal.dmg`**](https://github.com/gsrajeni/windown/releases/download/v1.0.0/WinDown-1.0.0-macos-universal.dmg) | Apple Silicon (`arm64`) + Intel (`x86_64`) `WinDown.app` — drag to `Applications` |
-| **Linux (`x86_64`)** | [**`WinDown-1.0.0-x86_64-linux.tar.gz`**](https://github.com/gsrajeni/windown/releases/download/v1.0.0/WinDown-1.0.0-x86_64-linux.tar.gz) | Standalone native binary |
+| **Windows (Installer)** | [**`WinDown-1.0.1-x64-Setup.exe`**](https://github.com/gsrajeni/windown/releases/download/v1.0.1/WinDown-1.0.1-x64-Setup.exe) | Recommended · Guided wizard, Installed Apps entry, Start Menu, `.md` associations, optional `PATH` |
+| **Windows (Portable)** | [**`WinDown-1.0.1-x64-portable.zip`**](https://github.com/gsrajeni/windown/releases/download/v1.0.1/WinDown-1.0.1-x64-portable.zip) | Standalone executable, no installation required |
+| **macOS (Universal)** | [**`WinDown-1.0.1-macos-universal.dmg`**](https://github.com/gsrajeni/windown/releases/download/v1.0.1/WinDown-1.0.1-macos-universal.dmg) | Apple Silicon (`arm64`) + Intel (`x86_64`) `WinDown.app` — drag to `Applications` |
+| **Linux (`x86_64`)** | [**`WinDown-1.0.1-x86_64-linux.tar.gz`**](https://github.com/gsrajeni/windown/releases/download/v1.0.1/WinDown-1.0.1-x86_64-linux.tar.gz) | Standalone native binary |
 
 ### Quick Setup
 
 <details>
 <summary><b>Windows</b></summary>
 
-1. Run **`WinDown-1.0.0-x64-Setup.exe`** and follow the setup wizard (supports both per-user without admin rights and all-users in `Program Files`).
+1. Run **`WinDown-1.0.1-x64-Setup.exe`** and follow the setup wizard (supports both per-user without admin rights and all-users in `Program Files`).
 2. WinDown automatically enlists in **Settings → Apps → Installed Apps** (with a clean uninstaller), adds **Start Menu** & optional **Desktop** shortcuts, registers `.md` / `.markdown` / `.mdown` / `.mkd` **Open With** file associations, and optionally adds `windown` to your `PATH`.
 
 </details>
@@ -50,7 +50,7 @@ Grab the latest prebuilt release from the **[Releases page](https://github.com/g
 <details>
 <summary><b>macOS (Apple Silicon & Intel)</b></summary>
 
-1. Open **`WinDown-1.0.0-macos-universal.dmg`** and drag **`WinDown.app`** into your **`Applications`** folder.
+1. Open **`WinDown-1.0.1-macos-universal.dmg`** and drag **`WinDown.app`** into your **`Applications`** folder.
 2. Launch **WinDown** from Applications, Spotlight, or right-click any `.md` file → **Open With → WinDown**.
 
 </details>
@@ -59,7 +59,7 @@ Grab the latest prebuilt release from the **[Releases page](https://github.com/g
 <summary><b>Linux (x86_64)</b></summary>
 
 ```bash
-tar -xzf WinDown-1.0.0-x86_64-linux.tar.gz
+tar -xzf WinDown-1.0.1-x86_64-linux.tar.gz
 chmod +x windown
 ./windown
 ```
