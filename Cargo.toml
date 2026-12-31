@@ -1,6 +1,6 @@
 [package]
 name = "windown"
-version = "0.8.0"
+version = "1.0.0"
 edition = "2024"
 description = "A fast, lightweight, 100% pure-Rust cross-platform Markdown editor ported from MacDown for Windows, Linux, and macOS."
 license = "MIT"

@@ -6,6 +6,20 @@ Zero Electron, zero Node.js, and zero WebView runtime bloat — compiled down to
 
 ---
 
+## Installation
+
+### Windows (Recommended Installer)
+Download **`WinDown-1.0.0-x64-Setup.exe`** from the [Releases](https://github.com/gsrajeni/windown/releases) page and run the setup wizard:
+- Installs WinDown cleanly (supports both per-user without admin rights and all-users installation)
+- Registers **WinDown** in **Windows Settings → Apps → Installed Apps** (with a clean uninstaller)
+- Adds **Start Menu** and optional **Desktop** shortcuts
+- Registers `.md`, `.markdown`, `.mdown`, and `.mkd` **Open With / Default Apps** file associations
+- Optionally adds `windown` to your `PATH` for terminal usage
+
+A standalone portable archive (`WinDown-1.0.0-x64-portable.zip`) is also available on the Releases page, along with prebuilt archives for **Linux** and **macOS**.
+
+---
+
 ## Features Ported from MacDown
 
 ### Live Two-Pane Split Editor & Native Preview
