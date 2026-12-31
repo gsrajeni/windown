@@ -935,9 +935,16 @@ fn tokenize_markdown_for_editor(
             continue;
         }
 
-        // Fenced code blocks (`VERBATIM`)
-        if trimmed_start.starts_with("```") || trimmed_start.starts_with("~~~") {
-            let marker = if trimmed_start.starts_with("```") { "```" } else { "~~~" };
+        // Fenced code blocks (`VERBATIM`) — CommonMark §4.5: backtick fence info cannot contain backticks
+        let fence_marker = if trimmed_start.starts_with("```") {
+            let ticks = trimmed_start.bytes().take_while(|&b| b == b'`').count();
+            (!trimmed_start[ticks..].contains('`')).then_some("```")
+        } else if trimmed_start.starts_with("~~~") {
+            Some("~~~")
+        } else {
+            None
+        };
+        if let Some(marker) = fence_marker {
             if let Some(open) = in_fence {
                 if open == marker {
                     in_fence = None;

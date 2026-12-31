@@ -387,6 +387,21 @@ pub fn render_standalone_html(
     render_handlebars_template(&template, &title, &title_tag, &style_tags, &doc.body_html, &script_tags)
 }
 
+fn parse_fence_marker(trimmed_start: &str) -> Option<&'static str> {
+    if trimmed_start.starts_with("```") {
+        let ticks = trimmed_start.bytes().take_while(|&b| b == b'`').count();
+        let info = &trimmed_start[ticks..];
+        // CommonMark spec §4.5: backtick code fence info strings cannot contain backticks
+        // (distinguishing ` ```` inline ```` ` from a fenced code block).
+        if !info.contains('`') {
+            return Some("```");
+        }
+    } else if trimmed_start.starts_with("~~~") {
+        return Some("~~~");
+    }
+    None
+}
+
 /// Toggle the Nth task list checkbox (`[ ]` <-> `[x]`) in raw Markdown source and return updated text.
 pub fn toggle_task_checkbox_in_markdown(markdown: &str, target_task_index: usize) -> Option<String> {
     static TASK_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -402,7 +417,7 @@ pub fn toggle_task_checkbox_in_markdown(markdown: &str, target_task_index: usize
 
     for line in normalized.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if parse_fence_marker(trimmed).is_some() {
             in_fence = !in_fence;
             out_lines.push(line.to_string());
             continue;
@@ -618,8 +633,7 @@ fn preprocess_hoedown_extensions(
         }
 
         // Handle fenced code blocks (or disable them if `extension_fenced_code == false`)
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            let marker = if trimmed.starts_with("```") { "```" } else { "~~~" };
+        if let Some(marker) = parse_fence_marker(trimmed) {
             if !prefs.extension_fenced_code {
                 out.push_str("\\");
                 out.push_str(line);
@@ -672,24 +686,33 @@ fn preprocess_hoedown_extensions(
                     continue;
                 }
             }
-            if trimmed.starts_with("\\[") {
-                let after = &trimmed[2..];
-                if let Some(end_pos) = after.find("\\]") {
-                    let expr = after[..end_pos].trim().to_string();
-                    let id = math_store.len();
-                    math_store.push(expr);
-                    out.push_str(&format!(
-                        "\n{SENTINEL_MATH_BLOCK_PREFIX}{id}{SENTINEL_END}\n\n"
-                    ));
-                    continue;
-                } else {
-                    in_math_block_delim = Some("\\]");
-                    math_block_buf.push_str(after);
-                    if !after.is_empty() {
-                        math_block_buf.push('\n');
+            for (open_d, close_d) in [("\\\\[", "\\\\]"), ("\\[", "\\]")] {
+                if let Some(after) = trimmed.strip_prefix(open_d) {
+                    if let Some(end_pos) = after.find(close_d) {
+                        let expr = after[..end_pos].trim().to_string();
+                        let id = math_store.len();
+                        math_store.push(expr);
+                        out.push_str(&format!(
+                            "\n{SENTINEL_MATH_BLOCK_PREFIX}{id}{SENTINEL_END}\n\n"
+                        ));
+                        math_block_buf.clear();
+                        in_math_block_delim = Some(""); // marker for handled
+                        break;
+                    } else {
+                        in_math_block_delim = Some(close_d);
+                        math_block_buf.push_str(after);
+                        if !after.is_empty() {
+                            math_block_buf.push('\n');
+                        }
+                        break;
                     }
-                    continue;
                 }
+            }
+            if in_math_block_delim == Some("") {
+                in_math_block_delim = None;
+                continue;
+            } else if in_math_block_delim.is_some() {
+                continue;
             }
         }
 
@@ -765,8 +788,9 @@ fn transform_plain_inline_segment(
 ) -> String {
     let mut s = seg.to_string();
 
-    // 1. Extract inline math `\( ... \)` and optional `$ ... $` so underscores/carets inside math aren't altered
+    // 1. Extract inline math `\\( ... \\)`, `\( ... \)`, and optional `$ ... $`
     if prefs.html_mathjax {
+        s = extract_delimited_math(&s, "\\\\(", "\\\\)", math_store);
         s = extract_delimited_math(&s, "\\(", "\\)", math_store);
         if prefs.html_mathjax_inline_dollar {
             s = extract_inline_dollar_math(&s, math_store);
@@ -923,7 +947,7 @@ fn scan_heading_source_lines(body: &str, base_offset: usize) -> Vec<usize> {
     let lines: Vec<&str> = body.lines().collect();
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if parse_fence_marker(trimmed).is_some() {
             in_fence = !in_fence;
             continue;
         }
@@ -961,7 +985,7 @@ fn scan_task_checkbox_lines(body: &str, base_offset: usize) -> Vec<usize> {
     let mut in_fence = false;
     for (idx, line) in body.lines().enumerate() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if parse_fence_marker(trimmed).is_some() {
             in_fence = !in_fence;
             continue;
         }
