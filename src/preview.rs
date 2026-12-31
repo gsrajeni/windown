@@ -216,10 +216,10 @@ fn render_preview_block(
                     rect.top(),
                     Stroke::new(
                         1.0_f32,
-                        blend_color(ctx.theme.hr_color, ctx.theme.background, 0.30),
+                        blend_color(ctx.theme.hr_color, ctx.theme.background, 0.45),
                     ),
                 );
-                ui.add_space(9.0 * ctx.zoom);
+                ui.add_space(10.0 * ctx.zoom);
             } else {
                 ui.add_space(5.0 * ctx.zoom);
             }
@@ -365,11 +365,17 @@ fn render_preview_block(
         }
 
         PreviewBlock::HorizontalRule => {
-            ui.add_space(8.0 * ctx.zoom);
+            ui.add_space(10.0 * ctx.zoom);
             let rect = ui.available_rect_before_wrap();
-            ui.painter()
-                .hline(rect.x_range(), rect.top(), Stroke::new(1.2_f32, ctx.theme.hr_color));
-            ui.add_space(14.0 * ctx.zoom);
+            ui.painter().hline(
+                rect.x_range(),
+                rect.top(),
+                Stroke::new(
+                    2.2_f32,
+                    blend_color(ctx.theme.hr_color, ctx.theme.background, 0.15),
+                ),
+            );
+            ui.add_space(16.0 * ctx.zoom);
         }
 
         PreviewBlock::FootnotesSection(entries) => {
@@ -388,9 +394,11 @@ fn render_list_item(
     events: &mut Vec<PreviewEvent>,
 ) {
     let base_fs = ctx.theme.base_font_size * ctx.zoom;
+    let first_line_h = base_fs * 1.54;
     ui.horizontal_top(|ui| {
-        ui.add_space(6.0 * ctx.zoom);
+        ui.spacing_mut().item_spacing.x = 6.0 * ctx.zoom;
         if let Some(task) = item.task {
+            ui.add_space(4.0 * ctx.zoom);
             let mut checked = task.checked;
             let resp = ui.checkbox(&mut checked, "");
             if resp.changed() {
@@ -402,13 +410,18 @@ fn render_list_item(
             } else {
                 "•".to_string()
             };
-            ui.add_sized(
-                [18.0 * ctx.zoom, base_fs * 1.4],
-                egui::Label::new(
-                    RichText::new(marker)
-                        .font(proportional_font(base_fs, ordered))
-                        .color(ctx.theme.blockquote_fg),
-                ),
+            let col_w = if ordered { 24.0 * ctx.zoom } else { 18.0 * ctx.zoom };
+            let (m_rect, _) = ui.allocate_exact_size(Vec2::new(col_w, first_line_h), Sense::hover());
+            ui.painter().text(
+                egui::pos2(m_rect.right() - 2.0, m_rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                marker,
+                proportional_font(base_fs, ordered),
+                if ordered {
+                    ctx.theme.strong_color
+                } else {
+                    ctx.theme.blockquote_fg
+                },
             );
         }
 
@@ -614,112 +627,386 @@ fn render_markdown_table(
     ctx: &PreviewRenderCtx<'_>,
     events: &mut Vec<PreviewEvent>,
 ) {
-    let col_count = headers.len().max(1);
-    let base_fs = ctx.theme.base_font_size * 0.94 * ctx.zoom;
-    let avail_w = ui.available_width().max(200.0);
-    let col_w = ((avail_w - 2.0) / (col_count as f32)).max(64.0);
+    let col_count = headers
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+        .max(1);
+    let base_fs = ctx.theme.base_font_size * 0.92 * ctx.zoom;
+    let pad_x = (12.0 * ctx.zoom).round();
+    let pad_y = (8.5 * ctx.zoom).round();
+    let avail_w = ui.available_width().max(240.0);
 
-    Frame::NONE
-        .stroke(Stroke::new(1.0_f32, ctx.theme.table_border))
-        .corner_radius(6.0)
-        .show(ui, |ui| {
-            // Header Row
-            let header_inner_w = (avail_w - 24.0).max(160.0);
-            let header_cell_w = ((header_inner_w - ((col_count.saturating_sub(1)) as f32) * 8.0)
-                / (col_count as f32))
-                .max(48.0);
-            Frame::NONE
-                .fill(ctx.theme.table_header_bg)
-                .corner_radius(egui::CornerRadius {
-                    nw: 6,
-                    ne: 6,
-                    sw: 0,
-                    se: 0,
+    // 1. Measure natural single-line width and minimum comfortable width for every column
+    let mut natural_col_w = vec![52.0 * ctx.zoom; col_count];
+    let mut min_col_w = vec![52.0 * ctx.zoom; col_count];
+
+    for (c_idx, h_cell) in headers.iter().enumerate() {
+        let (nat, min_t) = measure_cell_width_bounds(ui, h_cell, base_fs, true, ctx.theme);
+        natural_col_w[c_idx] = natural_col_w[c_idx].max(nat + pad_x * 2.0 + 4.0);
+        // Give multi-word headers enough width (~160px) to wrap cleanly onto at most 2 lines
+        let comfortable_hdr = nat.min((160.0 * ctx.zoom).max(min_t));
+        min_col_w[c_idx] =
+            min_col_w[c_idx].max(comfortable_hdr.min(190.0 * ctx.zoom) + pad_x * 2.0 + 4.0);
+    }
+
+    for row in rows {
+        for (c_idx, b_cell) in row.iter().enumerate().take(col_count) {
+            let (nat, min_t) = measure_cell_width_bounds(ui, b_cell, base_fs, false, ctx.theme);
+            natural_col_w[c_idx] = natural_col_w[c_idx].max(nat + pad_x * 2.0 + 4.0);
+            // Keep unbroken URL endpoints/identifiers up to ~310px on a single line whenever space permits
+            min_col_w[c_idx] =
+                min_col_w[c_idx].max(min_t.min(310.0 * ctx.zoom) + pad_x * 2.0 + 4.0);
+        }
+    }
+
+    for c in 0..col_count {
+        natural_col_w[c] = natural_col_w[c].max(min_col_w[c]);
+    }
+
+    // 2. Solve column widths (auto-layout matching CSS / GitHub table sizing)
+    let sum_natural: f32 = natural_col_w.iter().sum();
+    let sum_min: f32 = min_col_w.iter().sum();
+
+    let col_widths: Vec<f32> = if sum_natural <= avail_w {
+        if sum_natural >= avail_w * 0.68 {
+            // Gently distribute remaining slack so wide tables fill the reading column cleanly
+            let extra = avail_w - sum_natural;
+            natural_col_w
+                .iter()
+                .map(|&w| w + extra * (w / sum_natural.max(1.0)))
+                .collect()
+        } else {
+            // Compact 2-3 column tables keep their crisp natural content width (like GitHub2.css)
+            natural_col_w
+        }
+    } else if sum_min <= avail_w {
+        // Snug columns keep `min_col_w`; wrappable prose columns share the remaining width proportionally
+        let extra = avail_w - sum_min;
+        let flex_total: f32 = (0..col_count)
+            .map(|c| (natural_col_w[c] - min_col_w[c]).max(0.0))
+            .sum();
+        if flex_total > 1.0 {
+            (0..col_count)
+                .map(|c| {
+                    let flex = (natural_col_w[c] - min_col_w[c]).max(0.0);
+                    min_col_w[c] + extra * (flex / flex_total)
                 })
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_min_width(header_inner_w);
-                    ui.set_max_width(header_inner_w);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        for (c_idx, cell) in headers.iter().enumerate() {
-                            let align = to_egui_align(alignments.get(c_idx).copied());
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(header_cell_w, base_fs * 1.35),
-                                Layout::top_down(align),
-                                |ui| {
-                                    render_inline_spans_flow(
-                                        ui,
-                                        cell,
-                                        base_fs,
-                                        ctx.theme.strong_color,
-                                        true,
-                                        ctx,
-                                        events,
-                                    );
-                                },
-                            );
-                        }
-                    });
-                });
+                .collect()
+        } else {
+            let scale = avail_w / sum_min.max(1.0);
+            min_col_w.iter().map(|&w| w * scale).collect()
+        }
+    } else {
+        // Ultra-wide table with many columns: preserve `min_col_w` and allow horizontal scrolling
+        min_col_w
+    };
 
-            // Body Rows with zebra striping and exact-width horizontal dividers
-            let row_inner_w = (avail_w - 24.0).max(160.0);
-            let cell_w = ((row_inner_w - ((col_count.saturating_sub(1)) as f32) * 8.0)
-                / (col_count as f32))
-                .max(48.0);
-            let _ = col_w;
-            for (r_idx, row) in rows.iter().enumerate() {
-                let r_line = ui.available_rect_before_wrap();
-                let line_right = (r_line.left() + row_inner_w + 24.0).min(r_line.right());
-                ui.painter().hline(
-                    r_line.left()..=line_right,
-                    r_line.top(),
-                    Stroke::new(1.0_f32, ctx.theme.table_border),
+    let total_table_w: f32 = col_widths.iter().sum();
+    let mut col_x_offsets = Vec::with_capacity(col_count);
+    let mut acc_x = 0.0_f32;
+    for &cw in &col_widths {
+        col_x_offsets.push(acc_x);
+        acc_x += cw;
+    }
+
+    let needs_hscroll = total_table_w > avail_w + 2.0;
+    if needs_hscroll {
+        ScrollArea::horizontal()
+            .id_salt(("md_table_hscroll", headers.len(), rows.len(), ui.next_auto_id()))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                paint_table_grid(
+                    ui,
+                    alignments,
+                    headers,
+                    rows,
+                    &col_widths,
+                    &col_x_offsets,
+                    total_table_w,
+                    base_fs,
+                    pad_x,
+                    pad_y,
+                    ctx,
+                    events,
                 );
-                let row_bg = if r_idx % 2 == 1 {
-                    ctx.theme.table_alt_row_bg
-                } else {
-                    ctx.theme.background
-                };
-                Frame::NONE
-                    .fill(row_bg)
-                    .corner_radius(egui::CornerRadius {
-                        nw: 0,
-                        ne: 0,
-                        sw: if r_idx + 1 == rows.len() { 6 } else { 0 },
-                        se: if r_idx + 1 == rows.len() { 6 } else { 0 },
-                    })
-                    .inner_margin(Margin::symmetric(12, 7))
-                    .show(ui, |ui| {
-                        ui.set_min_width(row_inner_w);
-                        ui.set_max_width(row_inner_w);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            for c_idx in 0..col_count {
-                                let align = to_egui_align(alignments.get(c_idx).copied());
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(cell_w, base_fs * 1.3),
-                                    Layout::top_down(align),
-                                    |ui| {
-                                        if let Some(cell) = row.get(c_idx) {
-                                            render_inline_spans_flow(
-                                                ui,
-                                                cell,
-                                                base_fs,
-                                                ctx.theme.text_color,
-                                                false,
-                                                ctx,
-                                                events,
-                                            );
-                                        }
-                                    },
-                                );
-                            }
-                        });
-                    });
+            });
+    } else {
+        paint_table_grid(
+            ui,
+            alignments,
+            headers,
+            rows,
+            &col_widths,
+            &col_x_offsets,
+            total_table_w,
+            base_fs,
+            pad_x,
+            pad_y,
+            ctx,
+            events,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_table_grid(
+    ui: &mut Ui,
+    alignments: &[TableAlign],
+    headers: &[Vec<InlineSpan>],
+    rows: &[Vec<Vec<InlineSpan>>],
+    col_widths: &[f32],
+    col_x_offsets: &[f32],
+    total_table_w: f32,
+    base_fs: f32,
+    pad_x: f32,
+    pad_y: f32,
+    ctx: &PreviewRenderCtx<'_>,
+    events: &mut Vec<PreviewEvent>,
+) {
+    let col_count = col_widths.len();
+    let border_col = ctx.theme.table_border;
+    let prev_item_spacing_y = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+
+    // Measure header row height accurately across all wrapped header cells
+    let header_h = measure_table_row_height(ui, headers, col_widths, base_fs, true, pad_x, pad_y, ctx.theme);
+    let (header_rect, _) =
+        ui.allocate_exact_size(Vec2::new(total_table_w, header_h), Sense::hover());
+
+    ui.painter().rect_filled(
+        header_rect,
+        egui::CornerRadius {
+            nw: 6,
+            ne: 6,
+            sw: if rows.is_empty() { 6 } else { 0 },
+            se: if rows.is_empty() { 6 } else { 0 },
+        },
+        ctx.theme.table_header_bg,
+    );
+
+    // Paint vertical column dividers inside header
+    for &ox in col_x_offsets.iter().skip(1) {
+        let vx = header_rect.left() + ox;
+        ui.painter()
+            .vline(vx, header_rect.y_range(), Stroke::new(1.0_f32, border_col));
+    }
+
+    // Render header cell contents pinned to exact column rectangles (vertically centered like CSS `th`)
+    for c_idx in 0..col_count {
+        if let Some(cell) = headers.get(c_idx) {
+            let inner_w = (col_widths[c_idx] - pad_x * 2.0).max(20.0);
+            let cell_h = measure_single_cell_height(ui, cell, inner_w, base_fs, true, ctx.theme);
+            let top_offset = ((header_h - cell_h) * 0.5).max(pad_y * 0.65);
+            let cell_rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    header_rect.left() + col_x_offsets[c_idx] + pad_x,
+                    header_rect.top() + top_offset,
+                ),
+                Vec2::new(inner_w, (header_h - top_offset).max(base_fs)),
+            );
+            let align = to_egui_align(alignments.get(c_idx).copied());
+            let mut cell_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(cell_rect)
+                    .layout(Layout::top_down(align)),
+            );
+            render_inline_spans_flow(
+                &mut cell_ui,
+                cell,
+                base_fs,
+                ctx.theme.strong_color,
+                true,
+                ctx,
+                events,
+            );
+        }
+    }
+
+    let mut table_bottom = header_rect.bottom();
+
+    // Body rows
+    for (r_idx, row) in rows.iter().enumerate() {
+        let is_last = r_idx + 1 == rows.len();
+        let row_h =
+            measure_table_row_height(ui, row, col_widths, base_fs, false, pad_x, pad_y, ctx.theme);
+        let (row_rect, _) =
+            ui.allocate_exact_size(Vec2::new(total_table_w, row_h), Sense::hover());
+        table_bottom = row_rect.bottom();
+
+        let row_bg = if r_idx % 2 == 1 {
+            ctx.theme.table_alt_row_bg
+        } else {
+            ctx.theme.background
+        };
+        ui.painter().rect_filled(
+            row_rect,
+            egui::CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: if is_last { 6 } else { 0 },
+                se: if is_last { 6 } else { 0 },
+            },
+            row_bg,
+        );
+
+        // Horizontal divider at top of body row
+        ui.painter().hline(
+            row_rect.x_range(),
+            row_rect.top(),
+            Stroke::new(
+                if r_idx == 0 { 1.3_f32 } else { 1.0_f32 },
+                border_col,
+            ),
+        );
+
+        // Vertical column dividers across full row height
+        for &ox in col_x_offsets.iter().skip(1) {
+            let vx = row_rect.left() + ox;
+            ui.painter()
+                .vline(vx, row_rect.y_range(), Stroke::new(1.0_f32, border_col));
+        }
+
+        // Render each cell pinned to its exact column rectangle
+        for c_idx in 0..col_count {
+            if let Some(cell) = row.get(c_idx) {
+                let inner_w = (col_widths[c_idx] - pad_x * 2.0).max(20.0);
+                let cell_rect = egui::Rect::from_min_size(
+                    egui::pos2(
+                        row_rect.left() + col_x_offsets[c_idx] + pad_x,
+                        row_rect.top() + pad_y,
+                    ),
+                    Vec2::new(inner_w, (row_h - pad_y * 2.0).max(base_fs)),
+                );
+                let align = to_egui_align(alignments.get(c_idx).copied());
+                let mut cell_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(cell_rect)
+                        .layout(Layout::top_down(align)),
+                );
+                render_inline_spans_flow(
+                    &mut cell_ui,
+                    cell,
+                    base_fs,
+                    ctx.theme.text_color,
+                    false,
+                    ctx,
+                    events,
+                );
             }
-        });
+        }
+    }
+
+    // Crisp outer rounded table border
+    let full_table_rect = egui::Rect::from_min_max(
+        header_rect.min,
+        egui::pos2(header_rect.right(), table_bottom),
+    );
+    ui.painter().rect_stroke(
+        full_table_rect,
+        6.0,
+        Stroke::new(1.0_f32, border_col),
+        egui::StrokeKind::Inside,
+    );
+
+    ui.spacing_mut().item_spacing.y = prev_item_spacing_y;
+}
+
+fn measure_cell_width_bounds(
+    ui: &Ui,
+    spans: &[InlineSpan],
+    font_size: f32,
+    force_bold: bool,
+    theme: &PreviewTheme,
+) -> (f32, f32) {
+    if spans.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mut single_line_job = LayoutJob::default();
+    single_line_job.wrap.max_width = f32::INFINITY;
+    append_spans_to_layout_job(
+        &mut single_line_job,
+        spans,
+        font_size,
+        theme.text_color,
+        force_bold,
+        theme,
+    );
+    let natural_w = ui.fonts(|f| f.layout_job(single_line_job)).size().x;
+
+    // Measure widest individual whitespace-separated token for minimum comfortable column width
+    let plain = spans_plain_label(spans);
+    let longest_token = plain
+        .split_whitespace()
+        .max_by_key(|tok| tok.chars().count())
+        .unwrap_or("");
+    let is_code_heavy = spans.iter().any(|s| matches!(s, InlineSpan::Code(_)));
+    let token_font = if is_code_heavy {
+        monospace_font(font_size * 0.90, false)
+    } else {
+        proportional_font(font_size, force_bold)
+    };
+    let min_tok_w = if longest_token.is_empty() {
+        0.0
+    } else {
+        ui.fonts(|f| {
+            f.layout_no_wrap(longest_token.to_string(), token_font, theme.text_color)
+                .size()
+                .x
+        }) + if is_code_heavy { 10.0 } else { 2.0 }
+    };
+
+    (natural_w, min_tok_w.min(natural_w))
+}
+
+fn measure_single_cell_height(
+    ui: &Ui,
+    spans: &[InlineSpan],
+    inner_w: f32,
+    font_size: f32,
+    force_bold: bool,
+    theme: &PreviewTheme,
+) -> f32 {
+    if spans.is_empty() {
+        return font_size * 1.38;
+    }
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = inner_w;
+    job.wrap.break_anywhere = false;
+    append_spans_to_layout_job(
+        &mut job,
+        spans,
+        font_size,
+        theme.text_color,
+        force_bold,
+        theme,
+    );
+    ui.fonts(|f| f.layout_job(job)).size().y
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure_table_row_height(
+    ui: &Ui,
+    cells: &[Vec<InlineSpan>],
+    col_widths: &[f32],
+    font_size: f32,
+    force_bold: bool,
+    pad_x: f32,
+    pad_y: f32,
+    theme: &PreviewTheme,
+) -> f32 {
+    let mut max_content_h = font_size * if force_bold { 1.38 } else { 1.48 };
+    for (c_idx, &cw) in col_widths.iter().enumerate() {
+        let Some(spans) = cells.get(c_idx) else {
+            continue;
+        };
+        if spans.is_empty() {
+            continue;
+        }
+        let inner_w = (cw - pad_x * 2.0).max(20.0);
+        let h = measure_single_cell_height(ui, spans, inner_w, font_size, force_bold, theme);
+        max_content_h = max_content_h.max(h + 2.0);
+    }
+    (max_content_h + pad_y * 2.0).ceil()
 }
 
 fn render_front_matter_card(
@@ -1022,7 +1309,7 @@ fn append_spans_to_layout_job(
     theme: &PreviewTheme,
 ) {
     let line_h = Some(if force_bold {
-        font_size * 1.32
+        font_size * 1.38
     } else {
         font_size * 1.54
     });
@@ -1058,7 +1345,7 @@ fn append_spans_to_layout_job(
                     font_id: proportional_font(sz, is_bold),
                     color: fg,
                     italics: *italic,
-                    line_height: line_h,
+                    line_height: if *superscript { None } else { line_h },
                     valign: if *superscript { Align::TOP } else { Align::BOTTOM },
                     ..Default::default()
                 };
@@ -1080,22 +1367,50 @@ fn append_spans_to_layout_job(
                 }
             }
             InlineSpan::Code(code) => {
-                let mut fmt = TextFormat::simple(
-                    monospace_font(font_size * 0.88, false),
-                    theme.code_fg,
-                );
-                fmt.background = theme.code_bg;
-                fmt.line_height = line_h;
-                job.append(&format!(" {code} "), 0.0, fmt);
+                // Keep monospace family consistent (`CascadiaMono` at 0.90x) across paragraphs,
+                // headings, and table headers; calibrate `line_height` for `force_bold` rows so
+                // `epaint` aligns the monospace baseline flush with proportional Regular & Bold text,
+                // and use non-breaking spaces (`\u{00A0}`) in the exact same FontId so left/right
+                // pill padding merges into one full-height background rectangle and never wraps early.
+                let code_lh = if force_bold {
+                    Some(font_size * 0.90)
+                } else {
+                    None
+                };
+                let code_fg = if force_bold {
+                    base_color
+                } else {
+                    theme.code_fg
+                };
+                let code_fmt = TextFormat {
+                    font_id: monospace_font(font_size * 0.90, false),
+                    color: code_fg,
+                    background: theme.code_bg,
+                    line_height: code_lh,
+                    valign: Align::Center,
+                    ..Default::default()
+                };
+                job.append("\u{00A0}", 0.0, code_fmt.clone());
+                job.append(code, 0.0, code_fmt.clone());
+                job.append("\u{00A0}", 0.0, code_fmt);
             }
             InlineSpan::MathInline(expr) => {
-                let mut fmt = TextFormat::simple(
-                    proportional_font(font_size * 0.98, false),
-                    theme.strong_color,
-                );
-                fmt.background = blend_color(theme.background, theme.pre_bg, 0.72);
-                fmt.line_height = line_h;
-                job.append(&format!(" {} ", format_tex_math(expr)), 0.0, fmt);
+                let math_lh = if force_bold {
+                    Some(font_size * 0.96)
+                } else {
+                    None
+                };
+                let fmt = TextFormat {
+                    font_id: proportional_font(font_size * 0.96, false),
+                    color: theme.strong_color,
+                    background: blend_color(theme.background, theme.pre_bg, 0.72),
+                    line_height: math_lh,
+                    valign: Align::Center,
+                    ..Default::default()
+                };
+                job.append("\u{00A0}", 0.0, fmt.clone());
+                job.append(&format_tex_math(expr), 0.0, fmt.clone());
+                job.append("\u{00A0}", 0.0, fmt);
             }
             InlineSpan::LineBreak => {
                 let mut fmt =
